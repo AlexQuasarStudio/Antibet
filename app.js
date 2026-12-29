@@ -92,18 +92,41 @@ const els = {
   historyBox: $('#history-box'),
 };
 
-/* ---------- Сетевые функции (локальный сервер) ---------- */
+/* ---------- Сетевые функции ----------
+   Локальный прокси (/api/*) → полный live-режим.
+   Если /api недоступен (статический хостинг, напр. GitHub Pages),
+   откатываемся на снимок, собранный в CI — данные заморозка. */
 
 async function fetchDivisions(date) {
-  const res = await fetch(`/api/divisions?date=${encodeURIComponent(date)}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json(); // { a: [match], b: [...], d: [...], e: [...] }
+  try {
+    const res = await fetch(`/api/divisions?date=${encodeURIComponent(date)}`);
+    if (res.ok) return await res.json();
+  } catch { /* локальный прокси недоступен — переходим к снимку */ }
+  const snap = await fetch(`/data/snapshot-${date}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!snap || !snap.matches) throw new Error(`данных для ${date} нет`);
+  const out = {};
+  for (const key of ['a', 'b', 'd', 'e']) {
+    out[key] = Array.isArray(snap.matches[key]) ? snap.matches[key] : [];
+  }
+  out._meta = {
+    snapshot: true,
+    pages: true,
+    date: snap._date || date,
+    divisions: Object.keys(snap.matches).filter((k) => snap.matches[k] && snap.matches[k].length),
+    at: snap._at || null,
+  };
+  return out;
 }
 
 async function fetchMatchInfo(matchId) {
-  const res = await fetch(`/api/match/${matchId}`);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json(); // { gameInfo, events, goals } | null
+  try {
+    const res = await fetch(`/api/match/${matchId}`);
+    if (res.ok) {
+      const data = await res.json();
+      if (data) return data;
+    }
+  } catch { /* локальный прокси недоступен — детали уже в снимке */ }
+  return null; // статус/голы заморожены в снимке — ничего не выдумываем
 }
 
 /* ---------- Парсинг ---------- */
@@ -1099,6 +1122,13 @@ async function loadList() {
 
 async function loadDetailsInBackground() {
   const gen = ++state.loadGeneration;
+  const pagesMode = !!(state.snapshot && state.snapshot.pages);
+  // в Pages-режиме снимок заморожен — фоновое обновление бессмысленно и честно
+  if (pagesMode) {
+    const total = collectAllMatches().length;
+    renderStatus(`Снимок за ${state.snapshot.date} (${state.snapshot.at || '—'}) · обновление раз в час · детали ${total}/${total}`, '');
+    return;
+  }
   const all = collectAllMatches().filter((m) => !m.loaded || m.status === 'live');
   // видимый дивизион — первым, дальше — остальные; внутри группы: свежее → старое
   const byTimeDesc = (a, b) => {
@@ -1140,8 +1170,10 @@ async function loadAll() {
   const loaded = collectAllMatches().filter((m) => m.loaded).length;
   const total = collectAllMatches().length;
   const snapAt = state.snapshot && state.snapshot.at ? state.snapshot.at : null;
+  const isPages = state.snapshot && state.snapshot.pages;
   if (snapAt) {
-    renderStatus(`Снимок за ${state.snapshot.date} (${snapAt}) · сервер недоступен — показаны замороженные данные · детали ${loaded}/${total}`, 'error');
+    const suffix = isPages ? ' · обновление раз в час' : ' · сервер недоступен — показаны замороженные данные';
+    renderStatus(`Снимок за ${state.snapshot.date} (${snapAt})${suffix} · детали ${loaded}/${total}`, isPages ? '' : 'error');
   } else {
     renderStatus(`Обновлено ${timeNow()} · детали загружены ${loaded}/${total}`, '');
   }
@@ -1247,7 +1279,7 @@ function init() {
   bindViews();
   bindFilters();
   startAutoRefresh();
-  loadList().then(() => loadDetailsInBackground());
+  loadAll();
 }
 
 init();

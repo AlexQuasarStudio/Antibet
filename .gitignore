@@ -3,4 +3,5 @@ node_modules
 *.log
 .env
 snapshot-*.json
+data/snapshot-*.json
 .multitool/

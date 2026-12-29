@@ -384,13 +384,26 @@ async function route(req, res) {
   serveStatic(req, res);
 }
 
-const server = http.createServer((req, res) => {
-  route(req, res).catch((err) => {
-    console.error(err);
-    if (!res.headersSent) sendJson(res, 500, { error: err.message });
+if (require.main === module) {
+  const server = http.createServer((req, res) => {
+    route(req, res).catch((err) => {
+      console.error(err);
+      if (!res.headersSent) sendJson(res, 500, { error: err.message });
+    });
   });
-});
 
-server.listen(PORT, () => {
-  console.log(`Antibet → http://localhost:${PORT}`);
-});
+  server.listen(PORT, () => {
+    console.log(`Antibet → http://localhost:${PORT}`);
+  });
+}
+
+module.exports = {
+  DIVISIONS,
+  CACHE_TTL,
+  moscowDateString,
+  toRuDate,
+  normalizeMatch,
+  getDivisionMatches,
+  getMatchInfo,
+  loadSnapshot,
+};

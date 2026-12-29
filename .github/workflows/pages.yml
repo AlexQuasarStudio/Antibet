@@ -1,0 +1,55 @@
+name: Deploy to GitHub Pages
+
+on:
+  schedule:
+    # каждый час (UTC) — свежий снимок
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Один деплой за раз — новый не перебивает старый
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build snapshot
+        id: snapshot
+        run: |
+          DATE=$(TZ=Europe/Moscow date +%F)
+          echo "date=$DATE" >> "$GITHUB_OUTPUT"
+          node build-snapshot.mjs --date "$DATE" --out-dir site/data
+          echo "Файл снимка:" && ls -la site/data/
+
+      - name: Prepare site bundle
+        run: |
+          cp index.html styles.css app.js favicon.svg site/
+          echo "Копия статики:" && ls -la site/
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: snapshot
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

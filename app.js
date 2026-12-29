@@ -68,8 +68,6 @@ const els = {
   tabs: $('#tabs'),
   statusLine: $('#status-line'),
   matches: $('#matches'),
-  modal: $('#modal'),
-  modalContent: $('#modal-content'),
 };
 
 /* ---------- Сетевые функции (локальный сервер) ---------- */
@@ -203,39 +201,79 @@ function renderMatches() {
   els.matches.innerHTML = '';
   for (const m of matches) {
     const card = document.createElement('article');
-    card.className = 'match' + (m.status === 'live' ? ' live' : '');
-    card.tabIndex = 0;
-    card.setAttribute('role', 'button');
-    card.setAttribute('aria-label', `${m.home} против ${m.away}`);
+    card.className = 'match' + (m.status === 'live' ? ' live' : '') + (m.loaded ? '' : ' is-loading');
 
+    // --- заголовок карточки: время, статус, таймы ---
     const statusBadge = m.status === 'live' ? '<span class="match-status live">Live</span>'
       : m.status === 'finished' ? '<span class="match-status finished">Завершён</span>'
-        : m.loaded ? '<span class="match-status scheduled">Предстоит</span>'
-          : '<span class="match-status pending">Загрузка…</span>';
+        : '<span class="match-status scheduled">Предстоит</span>';
 
-    const score = m.homeScore !== null && m.awayScore !== null
-      ? `<span class="num">${m.homeScore}</span><span class="sep">:</span><span class="num">${m.awayScore}</span>`
-      : `<span class="pending">— : —</span>`;
+    const periodLine = m.periodScore
+      ? `<span class="match-period">Таймы · ${escapeHtml(m.periodScore)}</span>`
+      : '';
 
-    card.innerHTML = `
-      <div class="match-time">
-        <span class="time">${escapeHtml(m.timeText || '—')}</span>
+    const head = `
+      <div class="match-head">
+        <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>
         ${statusBadge}
-      </div>
+        ${periodLine}
+      </div>`;
+
+    // --- тело: команды и счёт ---
+    const score = m.homeScore !== null && m.awayScore !== null
+      ? `<div class="score"><span class="num">${m.homeScore}</span><span class="sep">:</span><span class="num">${m.awayScore}</span></div>`
+      : `<div class="score"><span class="pending">— : —</span></div>`;
+
+    const body = `
       <div class="match-body">
         <div class="team home">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></div>
-        <div class="score">${score}</div>
+        ${score}
         <div class="team away">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></div>
-      </div>
-    `;
+      </div>`;
 
-    const open = () => openModal(m);
-    card.addEventListener('click', open);
-    card.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
-    });
+    // --- голы в раскрытом виде ---
+    let goalsBlock = '';
+    if (m.loaded) {
+      if (m.goals && m.goals.length) {
+        goalsBlock = `
+          <div class="goals-list">
+            <span class="goals-list-label">${m.goals.length} ${plural(m.goals.length, 'гол', 'гола', 'голов')}</span>
+            <div class="goals-chips">
+              ${m.goals.map((g) => goalChip(g, m)).join('')}
+            </div>
+          </div>`;
+      } else {
+        goalsBlock = `<div class="goals-empty">Голов пока нет</div>`;
+      }
+    } else {
+      goalsBlock = `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
+    }
+
+    // --- счёт по таймам / итог ---
+    card.innerHTML = `${head}${body}${goalsBlock}`;
     els.matches.appendChild(card);
   }
+}
+
+function goalChip(g, m) {
+  const label = g.team || (g.isHome ? m.home : m.away) || '';
+  const home = g.isHome === true;
+  const away = g.isHome === false;
+  const side = home ? 'home' : away ? 'away' : null;
+  return `
+    <span class="goal-chip ${side === 'away' ? 'away' : ''}">
+      <span class="goal-min">${escapeHtml(g.minutes || '—')}</span>
+      <span class="goal-team">${escapeHtml(label)}</span>
+      <span class="goal-score">${escapeHtml(g.score || '')}</span>
+    </span>
+  `;
+}
+
+function plural(n, one, few, many) {
+  const mod10 = n % 10, mod100 = n % 100;
+  if (mod10 === 1 && mod100 !== 11) return one;
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 10 || mod100 >= 20)) return few;
+  return many;
 }
 
 function teamLogo(m, side) {
@@ -252,92 +290,6 @@ function escapeHtml(s) {
 
 function escapeAttr(s) {
   return String(s).replace(/["&'<>]/g, (c) => ({ '"': '&quot;', '&': '&amp;', "'": '&#39;', '<': '&lt;', '>': '&gt;' }[c]));
-}
-
-/* ---------- Модалка матча ---------- */
-
-function openModal(m) {
-  // откроем модалку сразу и убежим в загрузку, если данных нет
-  renderModalContent(m, 'loading');
-  els.modal.hidden = false;
-  document.body.style.overflow = 'hidden';
-  ensureMatchLoaded(m, { force: m.status === 'live' }).then(() => renderModalContent(m, 'ready')).catch(() => renderModalContent(m, 'ready'));
-}
-
-function renderModalContent(m, mode) {
-  if (mode === 'loading') {
-    els.modalContent.innerHTML = `
-      <div class="modal-kicker">${escapeHtml(divNameOf(m))} · ${escapeHtml(m.timeText || '')} · МСК</div>
-      <div class="modal-title-block">
-        <div class="team home">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></div>
-        <div class="modal-score"><span class="sep">· · ·</span></div>
-        <div class="team away">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></div>
-      </div>
-      <div class="modal-loading">Загружаю голы и детали матча…</div>
-    `;
-    return;
-  }
-
-  const goalsBlock = m.goals && m.goals.length
-    ? `<div class="goals-timeline">${m.goals.map((g) => goalRow(g, m)).join('')}</div>`
-    : (m.loaded ? `<div class="empty-note" style="margin-top:14px">Голов пока нет</div>` : `<div class="modal-loading">Детали матча ещё не загрузились</div>`);
-
-  const eventsBlock = m.events && m.events.length
-    ? `<div class="event-log"><h3>Ход матча</h3>${m.events.map((e) => eventRow(e)).join('')}</div>`
-    : '';
-
-  els.modalContent.innerHTML = `
-    <div class="modal-kicker">${escapeHtml(divNameOf(m))} · ${escapeHtml(m.timeText || '')} · МСК</div>
-    <div class="modal-title-block">
-      <div class="team home">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></div>
-      <div class="modal-score">
-        ${m.homeScore !== null && m.awayScore !== null ? `<span>${m.homeScore}</span><span class="sep"> : </span><span>${m.awayScore}</span>` : '<span class="sep">— : —</span>'}
-      </div>
-      <div class="team away">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></div>
-    </div>
-    ${m.periodScore ? `<div class="modal-period">По таймам (1 · 2): ${escapeHtml(m.periodScore)}</div>` : ''}
-    <h3 style="font-size:.72rem;text-transform:uppercase;letter-spacing:.1em;color:var(--text-dim);margin:0 0 8px">Голы</h3>
-    ${goalsBlock}
-    ${eventsBlock}
-  `;
-}
-
-function divNameOf(m) {
-  const div = CONFIG.divisions.find((d) => d.key === m.division);
-  return div ? div.name : '';
-}
-
-function goalRow(g, m) {
-  const label = g.team || (g.isHome ? m.home : m.away) || '';
-  const iconGoal = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 3.4 2.6 5.9 6.4.7-4.7 4.2 1.3 6.3L12 17.9l-5.7 3.3 1.3-6.3-4.7-4.2 6.4-.7L12 5.4z"/></svg>`;
-  return `
-    <div class="goal-row">
-      <span class="goal-min">${escapeHtml(g.minutes || '—')}</span>
-      <div class="goal-team">${iconGoal}<span>${escapeHtml(label)}</span></div>
-      <span class="goal-score">${escapeHtml(g.score || '—')}</span>
-    </div>
-  `;
-}
-
-function eventRow(e) {
-  const name = e.e_name || e.name || '';
-  const time = e.timeevent || (e.params && e.params.timeevent) || '';
-  const isGoal = e.event_id === 13;
-  return `<div class="event-row${isGoal ? ' is-goal' : ''}"><span class="et">${escapeHtml(time || '—')}</span><span class="en">${escapeHtml(name)}</span></div>`;
-}
-
-function closeModal() {
-  els.modal.hidden = true;
-  document.body.style.overflow = '';
-}
-
-function initModal() {
-  els.modal.addEventListener('click', (e) => {
-    if (e.target.closest('[data-close]')) closeModal();
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !els.modal.hidden) closeModal();
-  });
 }
 
 /* ---------- Ленивая загрузка деталей матча (как живой человек — по одному) ---------- */
@@ -529,7 +481,6 @@ function init() {
     if (!state.loading) loadAll();
   });
 
-  initModal();
   startAutoRefresh();
   loadList().then(() => loadDetailsInBackground());
 }

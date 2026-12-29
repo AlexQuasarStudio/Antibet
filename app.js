@@ -57,6 +57,7 @@ const state = {
   filterStatus: 'all', // 'all' | 'finished' | 'live' | 'scheduled'
   filterTeam: 'all',
   sortFresh: true, // true = сначала свежие
+  dateCache: new Map(), // date -> { divisions: Map, snapshot: object|null } — уже загруженные дни
 };
 
 /* ---------- DOM ---------- */
@@ -172,13 +173,41 @@ function walletReset() {
 }
 
 function betEvaluate(bet) {
-  const m = collectAllMatches().find((x) => x.id === bet.matchId);
+  const m = collectAllMatches().find((x) => x.id === bet.matchId)
+    || computeCachedDivisionMatches().find((x) => x.id === bet.matchId);
   if (!m) return 'pending';
   if (m.status !== 'finished') return 'pending';
   if (bet.outcome === 'draw') return m.homeScore === m.awayScore ? 'won' : 'lost';
   if (bet.outcome === 'home') return m.homeScore > m.awayScore ? 'won' : 'lost';
   if (bet.outcome === 'away') return m.awayScore > m.homeScore ? 'won' : 'lost';
   return 'pending';
+}
+
+/* ---------- Оценка коэффициентов (виртуальная, не реальные ставки) ---------- */
+/* 1X2 из win-rate команд + нормализация и букмекерский маклер 8%.
+   Это оценочные коэффициенты для симуляции, не реальные объявления букмекера. */
+
+function estimateOdds(homeName, awayName, allMatches) {
+  const h = teamStats(homeName, allMatches);
+  const a = teamStats(awayName, allMatches);
+  let finished = 0, draws = 0;
+  for (const m of allMatches) {
+    if (m.status !== 'finished') continue;
+    if (m.homeScore === null || m.awayScore === null) continue;
+    finished += 1;
+    if (m.homeScore === m.awayScore) draws += 1;
+  }
+  const hBase = h.finished > 0 ? h.wins / h.finished : 0.30;
+  const aBase = a.finished > 0 ? a.wins / a.finished : 0.30;
+  // нижний порог 10% — без честных наблюдаемых ничьих ставим реалистичный минимум
+  const pDrawRaw = Math.max(0.10, finished > 0 ? draws / finished : 0.28);
+  const total = hBase + aBase + pDrawRaw;
+  const pHome = hBase / total;
+  const pAway = aBase / total;
+  const pDraw = pDrawRaw / total;
+  const margin = 1.08; // 8% букмекерского макляра
+  const odds = (p) => Math.max(1.10, Math.round((1 / p / margin) * 100) / 100);
+  return { home: odds(pHome), draw: odds(pDraw), away: odds(pAway) };
 }
 
 function evaluateWallet() {
@@ -188,8 +217,10 @@ function evaluateWallet() {
       const result = betEvaluate(bet);
       if (result !== 'pending') {
         bet.status = result === 'won' ? 'won' : 'lost';
-        bet.payout = result === 'won' ? Math.round(bet.stake * 1.5) : 0;
-        state.wallet.balance += bet.payout - bet.stake;
+        const odds = bet.odds || 1.5;
+        bet.odds = odds;
+        bet.payout = result === 'won' ? Math.round(bet.stake * odds) : 0;
+        if (result === 'won') state.wallet.balance += bet.payout;
         changed = true;
       }
     }
@@ -380,13 +411,30 @@ function computeDivisionMatches() {
   return entry ? entry.matches : [];
 }
 
+// Все матчи активного дивизиона по всем кэшированным датам (включая текущую)
+function computeCachedDivisionMatches() {
+  const today = computeDivisionMatches();
+  const key = state.activeDivision;
+  const seen = new Set(today.map((m) => m.id));
+  const past = [];
+  for (const [, cached] of state.dateCache) {
+    const entry = cached && cached.divisions && cached.divisions.get(key);
+    if (!entry) continue;
+    for (const m of entry.matches || []) {
+      if (!seen.has(m.id)) { seen.add(m.id); past.push(m); }
+    }
+  }
+  return [...today, ...past];
+}
+
 function renderReport() {
   const div = CONFIG.divisions.find((d) => d.key === state.activeDivision);
   if (!div) return;
   const matches = computeDivisionMatches();
+  const allMatches = computeCachedDivisionMatches();
   const divisionName = div.name;
   const loaded = matches.filter((m) => m.loaded).length;
-  const finished = matches.filter((m) => m.status === 'finished');
+  const finished = allMatches.filter((m) => m.status === 'finished');
   const live = matches.filter((m) => m.status === 'live');
 
   els.reportTitle.textContent = `Отчёт · ${divisionName}`;
@@ -412,14 +460,14 @@ function renderReport() {
     <div class="report-total-item"><b>${red}</b><span>красные</span></div>
   `;
 
-  // --- команды в дивизионе ---
+  // --- команды в дивизионе (учитываются матчи по всем кэшированным датам) ---
   const teamNames = new Set();
-  for (const m of matches) { if (m.home) teamNames.add(m.home); if (m.away) teamNames.add(m.away); }
-  const teams = [...teamNames].map((t) => teamStats(t, matches)).sort((a, b) => (b.winRate - a.winRate) || (b.goalsFor - a.goalsFor));
+  for (const m of allMatches) { if (m.home) teamNames.add(m.home); if (m.away) teamNames.add(m.away); }
+  const teams = [...teamNames].map((t) => teamStats(t, allMatches)).sort((a, b) => (b.winRate - a.winRate) || (b.goalsFor - a.goalsFor));
 
   els.reportTeams.innerHTML = '';
   for (const st of teams) {
-    const teamMatch = matches.find((m) => m.home === st.team || m.away === st.team);
+    const teamMatch = allMatches.find((m) => m.home === st.team || m.away === st.team);
     const logo = teamMatch ? (teamMatch.home === st.team ? teamMatch.logos.home : teamMatch.logos.away) : null;
     const draws = st.draws ?? 0;
     const card = document.createElement('div');
@@ -451,10 +499,10 @@ function renderReport() {
     els.reportTeams.appendChild(card);
   }
 
-  renderStandings(matches);
-  renderRecommendation(matches);
-  renderWallet(matches);
-  renderSimulation(matches);
+  renderStandings(allMatches);
+  renderRecommendation(allMatches, matches);
+  renderWallet(matches, allMatches);
+  renderSimulation(allMatches);
   renderHistory();
 }
 
@@ -550,54 +598,96 @@ function renderRecommendation(matches) {
   `;
 }
 
-function renderWallet(matches) {
+function renderWallet(matches, allMatches) {
   const w = state.wallet;
   const scheduled = matches.filter((m) => m.status !== 'finished');
-  const history = w.bets.slice().reverse();
   const wins = w.bets.filter((b) => b.status === 'won').length;
   const losses = w.bets.filter((b) => b.status === 'lost').length;
   const pending = w.bets.filter((b) => b.status === 'pending').length;
+
+  const all = allMatches || matches;
 
   const options = scheduled.length
     ? scheduled.map((m) => `<option value="${m.id}">${escapeHtml(m.home)} vs ${escapeHtml(m.away)} · ${escapeHtml(m.timeText || '—')}</option>`).join('')
     : `<option value="">нет предстоящих матчей</option>`;
 
   els.walletBox.innerHTML = `
-    <h3>${svgWallet()}Виртуальные деньги</h3>
+    <h3>${svgWallet()}Виртуальные деньги · ставки как у букмекера</h3>
     <div class="wallet-balance">
       <b>${w.balance.toLocaleString('ru-RU')} ₽</b>
       <span>виртуальные · ${wins} выигрыша · ${losses} проигрыш · ${pending} в ожидании</span>
     </div>
     <div class="wallet-form">
       <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
-      <select id="wallet-outcome" aria-label="Исход">
-        <option value="home">Победа хозяев</option>
-        <option value="draw">Ничья</option>
-        <option value="away">Победа гостей</option>
-      </select>
-      <input type="number" id="wallet-stake" min="10" step="10" value="100" aria-label="Ставка">
+      <div class="wallet-odds" id="wallet-odds"></div>
+      <div class="wallet-stake-row">
+        <input type="number" id="wallet-stake" min="10" step="10" value="100" aria-label="Ставка">
+        <span class="wallet-payout" id="wallet-payout">выплата —</span>
+      </div>
       <button class="btn primary" id="wallet-place" type="button">Ставка</button>
     </div>
     <div class="wallet-actions">
       <button class="btn danger" id="wallet-reset" type="button">Сбросить кошелёк</button>
-      <span style="font-size:.72rem;color:var(--text-dim);align-self:center">виртуальные деньги · не реальные ставки</span>
+      <span style="font-size:.72rem;color:var(--text-dim);align-self:center">виртуальные деньги · оценочные коэффициенты, не реальные ставки</span>
     </div>
   `;
 
+  const matchSel = document.getElementById('wallet-match');
+  const oddsBox = document.getElementById('wallet-odds');
+  const stakeInput = document.getElementById('wallet-stake');
+  const payoutEl = document.getElementById('wallet-payout');
   const placeBtn = document.getElementById('wallet-place');
+
+  let selectedOutcome = null;
+  let currentOdds = null;
+
+  const selectedMatch = () => scheduled.find((m) => m.id === Number(matchSel.value));
+
+  const updatePayout = () => {
+    const stake = Number(stakeInput.value) || 0;
+    const odds = currentOdds && selectedOutcome ? currentOdds[selectedOutcome] : null;
+    payoutEl.textContent = odds && stake ? `выплата ${Math.round(stake * odds).toLocaleString('ru-RU')} ₽` : 'выплата —';
+    if (placeBtn) placeBtn.disabled = !selectedOutcome || !odds || stake < 10 || stake > w.balance;
+  };
+
+  const renderOdds = () => {
+    const m = selectedMatch();
+    if (!m) { oddsBox.innerHTML = ''; payoutEl.textContent = 'выплата —'; return; }
+    currentOdds = estimateOdds(m.home, m.away, all);
+    const opts = [
+      { key: 'home', label: m.home, odds: currentOdds.home, isHome: true },
+      { key: 'draw', label: 'Ничья', odds: currentOdds.draw },
+      { key: 'away', label: m.away, odds: currentOdds.away, isHome: false },
+    ];
+    oddsBox.innerHTML = opts.map((o) => `
+      <button type="button" class="odds-chip" data-outcome="${o.key}" aria-pressed="false">
+        <span class="odds-label">${escapeHtml(o.label)}</span>
+        <span class="odds-value">${o.odds.toFixed(2)}</span>
+      </button>`).join('');
+    oddsBox.querySelectorAll('.odds-chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        oddsBox.querySelectorAll('.odds-chip').forEach((c) => c.setAttribute('aria-pressed', 'false'));
+        chip.setAttribute('aria-pressed', 'true');
+        selectedOutcome = chip.dataset.outcome;
+        updatePayout();
+      });
+    });
+    updatePayout();
+  };
+
+  if (matchSel) matchSel.addEventListener('change', () => { selectedOutcome = null; renderOdds(); });
+  if (stakeInput) stakeInput.addEventListener('input', updatePayout);
+  renderOdds();
+
   if (placeBtn) {
     placeBtn.addEventListener('click', () => {
-      const matchSel = document.getElementById('wallet-match');
-      const outcomeSel = document.getElementById('wallet-outcome');
-      const stakeInput = document.getElementById('wallet-stake');
       const matchId = Number(matchSel.value);
-      const outcome = outcomeSel.value;
       const stake = Number(stakeInput.value);
-      if (!matchId) return;
-      if (!stake || stake < 10) return;
-      if (stake > w.balance) return;
+      const odds = currentOdds ? currentOdds[selectedOutcome] : null;
+      if (!matchId || !selectedOutcome || !odds) return;
+      if (!stake || stake < 10 || stake > w.balance) return;
       w.balance -= stake;
-      w.bets.push({ id: Date.now(), matchId, outcome, stake, status: 'pending', payout: 0 });
+      w.bets.push({ id: Date.now(), matchId, outcome: selectedOutcome, stake, odds, status: 'pending', payout: 0 });
       saveWallet();
       renderReport();
     });
@@ -638,14 +728,17 @@ function renderHistory() {
   const wins = state.wallet.bets.filter((b) => b.status === 'won').length;
 
   const rows = history.map((b) => {
-    const m = collectAllMatches().find((x) => x.id === b.matchId);
-    const label = m ? `${escapeHtml(m.home)} vs ${escapeHtml(m.away)}` : `матч #${b.matchId}`;
+    const m = collectAllMatches().find((x) => x.id === b.matchId)
+      || computeCachedDivisionMatches().find((x) => x.id === b.matchId);
+    const mLabel = m ? `${escapeHtml(m.home)} vs ${escapeHtml(m.away)}` : `матч #${b.matchId}`;
+    const outcomeLabel = b.outcome === 'home' ? (m ? m.home : 'Хозяева') : b.outcome === 'away' ? (m ? m.away : 'Гости') : 'Ничья';
     const statusText = b.status === 'won' ? 'выигрыш' : b.status === 'lost' ? 'проигрыш' : 'ожидание';
     const statusClass = b.status === 'won' ? 'won' : b.status === 'lost' ? 'lost' : 'pending';
-    const payout = b.status === 'won' ? `+${Math.round(b.payout - b.stake)} ₽` : '—';
+    const payout = b.status === 'won' ? `+${Math.round(b.payout - b.stake)} ₽` : b.status === 'lost' ? `−${b.stake} ₽` : '—';
+    const oddsBit = b.odds ? ` · ${b.odds.toFixed(2)}` : '';
     return `
       <div class="bet-row">
-        <span class="bet-main">${label} · ${escapeHtml(b.outcome)}</span>
+        <span class="bet-main">${mLabel} · ${escapeHtml(outcomeLabel)}${oddsBit}</span>
         <span class="bet-stake">${b.stake} ₽</span>
         <span class="bet-result ${statusClass}">${statusText} ${payout}</span>
       </div>`;
@@ -747,9 +840,10 @@ function sortedMatches(list) {
   sorted.sort((a, b) => {
     const ta = a.timeText || '';
     const tb = b.timeText || '';
-    if (ta === '' && tb === '') return 0;
-    if (ta === '') return 1;
-    if (tb === '') return -1;
+    // время неизвестно у не загруженных матчей — честно держим исходный порядок
+    if (!ta && !tb) return 0;
+    if (!ta) return 1;   // timed выше untimed (свежее сверху: времени нет → в конец)
+    if (!tb) return -1;
     return state.sortFresh ? tb.localeCompare(ta) : ta.localeCompare(tb);
   });
   return sorted;
@@ -1006,10 +1100,21 @@ async function loadList() {
 async function loadDetailsInBackground() {
   const gen = ++state.loadGeneration;
   const all = collectAllMatches().filter((m) => !m.loaded || m.status === 'live');
-  // сначала активный дивизион
-  const act = all.filter((m) => m.division === state.activeDivision);
-  const others = all.filter((m) => m.division !== state.activeDivision);
-  const order = [...act, ...others];
+  // видимый дивизион — первым, дальше — остальные; внутри группы: свежее → старое
+  const byTimeDesc = (a, b) => {
+    const ta = a.timeText || '';
+    const tb = b.timeText || '';
+    if (!ta && !tb) return 0;
+    if (!ta) return 1;
+    if (!tb) return -1;
+    return tb.localeCompare(ta);
+  };
+  const order = [...all].sort((a, b) => {
+    const da = a.division === state.activeDivision ? 0 : 1;
+    const db = b.division === state.activeDivision ? 0 : 1;
+    if (da !== db) return da - db;
+    return byTimeDesc(a, b);
+  });
 
   const total = order.length;
   let done = 0;
@@ -1101,10 +1206,37 @@ function init() {
   setInterval(tickClock, 1000);
 
   els.datePicker.addEventListener('change', () => {
-    state.date = els.datePicker.value || state.date;
-    state.divisions.clear();
+    const newDate = els.datePicker.value || state.date;
+    if (newDate === state.date) return;
+    // сохраняем текущую дату в кэш (включая загруженные матчи и снимок)
+    state.dateCache.set(state.date, {
+      divisions: state.divisions,
+      snapshot: state.snapshot,
+    });
+    state.date = newDate;
+    state.loadGeneration++; // старый цикл прекращается
+
+    const cached = state.dateCache.get(newDate);
+    if (cached) {
+      // instant-restore из кэша — без запросов к серверу
+      state.divisions = cached.divisions;
+      state.snapshot = cached.snapshot;
+      state.listLoaded = true;
+      state.loading = false;
+      state.lastUpdate = new Date();
+      renderTabs();
+      renderMatches();
+      renderSummary();
+      refreshTeamOptions();
+      if (state.view === 'report') renderReport();
+      renderStatus('Данные загружены из кэша. Live-матчи обновляются в фоне.', '');
+      loadDetailsInBackground();
+      return;
+    }
+
+    state.divisions = new Map();
+    state.snapshot = null;
     state.listLoaded = false;
-    state.loadGeneration++;
     loadAll();
   });
 

@@ -114,12 +114,15 @@ function outboundFetch(url, headers = {}) {
   return throttle(() => fetchJson(url, headers));
 }
 
-function sendJson(res, statusCode, obj) {
+function sendJson(res, statusCode, obj, { maxAge = 0 } = {}) {
   const body = JSON.stringify(obj);
+  const cache = maxAge > 0
+    ? `private, max-age=${maxAge}`
+    : 'no-store';
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Cache-Control': 'no-store',
+    'Cache-Control': cache,
   });
   res.end(body);
 }
@@ -154,7 +157,11 @@ function serveStatic(req, res) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('Not found');
       return;
     }
-    res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream' }).end(data);
+    // статику — с no-cache: HTML/JS/CSS должны перезапрашиваться свежими
+    res.writeHead(200, {
+      'Content-Type': types[ext] || 'application/octet-stream',
+      'Cache-Control': 'no-cache',
+    }).end(data);
   });
 }
 
@@ -345,7 +352,7 @@ async function route(req, res) {
             at: snapshotAt || null,
           };
         }
-        sendJson(res, 200, response);
+        sendJson(res, 200, response, { maxAge: 45 });
       } catch (err) {
         sendJson(res, 502, { error: err.message });
       }
@@ -360,7 +367,10 @@ async function route(req, res) {
       }
       try {
         const data = await getMatchInfo(id);
-        sendJson(res, 200, data || null);
+        // завершённые матчи не меняются — кэшируем дольше; живые — коротко
+        const finished = data && data.gameInfo && data.gameInfo.livematch === 'Завершён';
+        const maxAge = finished ? 3600 : 20;
+        sendJson(res, 200, data || null, { maxAge });
       } catch (err) {
         sendJson(res, 502, { error: err.message });
       }

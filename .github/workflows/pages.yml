@@ -2,8 +2,8 @@ name: Deploy to GitHub Pages
 
 on:
   schedule:
-    # каждый час (UTC) — свежий снимок
-    - cron: '17 * * * *'
+    # каждые 30 минут — свежий снимок (только новые/изменённые матчи)
+    - cron: '*/30 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -26,17 +26,35 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Build snapshot
-        id: snapshot
+      - name: Date
+        id: date
+        run: echo "date=$(TZ=Europe/Moscow date +%F)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore previous snapshot
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data/
+          key: snapshot-${{ steps.date.outputs.date }}
+          restore-keys: |
+            snapshot-${{ steps.date.outputs.date }}
+
+      - name: Build snapshot (only new/changed matches)
         run: |
-          DATE=$(TZ=Europe/Moscow date +%F)
-          echo "date=$DATE" >> "$GITHUB_OUTPUT"
-          node build-snapshot.mjs --date "$DATE" --out-dir site/data
-          echo "Файл снимка:" && ls -la site/data/
+          node build-snapshot.mjs --date "${{ steps.date.outputs.date }}" --out-dir data --concurrency 4
+          echo "Файл снимка:" && ls -la data/
+
+      - name: Save snapshot to cache
+        uses: actions/cache/save@v4
+        with:
+          path: data/
+          key: snapshot-${{ steps.date.outputs.date }}-${{ github.run_number }}
 
       - name: Prepare site bundle
         run: |
+          mkdir -p site/data
           cp index.html styles.css app.js favicon.svg site/
+          cp data/snapshot-${{ steps.date.outputs.date }}.json site/data/
           echo "Копия статики:" && ls -la site/
 
       - name: Upload Pages artifact

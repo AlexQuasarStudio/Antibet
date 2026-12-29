@@ -90,6 +90,11 @@ const els = {
   walletBox: $('#wallet-box'),
   simulationBox: $('#simulation-box'),
   historyBox: $('#history-box'),
+  snapshotBtn: $('#snapshot-btn'),
+  snapshotPanel: $('#snapshot-panel'),
+  snapshotDate: $('#snapshot-date'),
+  snapshotBuild: $('#snapshot-build'),
+  snapshotFeedback: $('#snapshot-feedback'),
 };
 
 /* ---------- Сетевые функции ----------
@@ -1229,7 +1234,81 @@ function startAutoRefresh() {
 
 /* ---------- События ---------- */
 
+/* ---------- Панель «Снимок прошлых дней» ---------- */
+
+function bindSnapshotPanel() {
+  const btn = els.snapshotBtn;
+  const panel = els.snapshotPanel;
+  const dateInput = els.snapshotDate;
+  const buildBtn = els.snapshotBuild;
+  const feedback = els.snapshotFeedback;
+  if (!btn || !panel || !dateInput || !buildBtn || !feedback) return;
+
+  // дату по умолчанию — вчерашняя дата (прошлый день)
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  dateInput.value = yesterday.toLocaleDateString('en-CA', { timeZone: 'Europe/Moscow' });
+  dateInput.max = moscowDateInputValue();
+
+  const setFeedback = (msg, kind) => {
+    feedback.textContent = msg;
+    feedback.classList.toggle('ok', kind === 'ok');
+    feedback.classList.toggle('error', kind === 'error');
+  };
+
+  btn.addEventListener('click', () => {
+    const open = panel.hidden;
+    panel.hidden = !open;
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open && !feedback.textContent) {
+      setFeedback('Предложите дату прошлого дня — и соберите снимок.', '');
+    }
+  });
+
+  buildBtn.addEventListener('click', async () => {
+    const date = dateInput.value;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
+      setFeedback('Выберите дату в формате ГГГГ-ММ-ДД.', 'error');
+      return;
+    }
+    if (date > moscowDateInputValue()) {
+      setFeedback('Будущие даты собирать нельзя.', 'error');
+      return;
+    }
+    setFeedback('Собираю снимок…', '');
+    buildBtn.disabled = true;
+    try {
+      const res = await fetch(`/api/snapshot?date=${encodeURIComponent(date)}`, { method: 'POST' });
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        if (res.status >= 500 || res.status === 502) {
+          // Pages / статика без сервера — honest-сообщение
+          setFeedback('Сборка снимка возможна только локально (через сервер Antibet).', 'error');
+        } else {
+          setFeedback(`Ошибка сборки: ${errBody.error || res.status}`, 'error');
+        }
+        return;
+      }
+      const data = await res.json();
+      if (!data || !data.ok) throw new Error(data && data.error ? data.error : 'сборка не удалась');
+      setFeedback(`Снимок ${data.matchedCount} матчей собран: +${data.newCount} новых/изменённых, ${data.reusedCount} в кэше.`, 'ok');
+      // переключаемся на собранную дату и загружаем данные (в фоне — ленивая загрузка длится)
+      els.datePicker.value = date;
+      state.date = date;
+      state.divisions = new Map();
+      state.snapshot = null;
+      state.listLoaded = false;
+      loadAll();
+    } catch (err) {
+      setFeedback(`Не удалось собрать снимок: ${err.message}`, 'error');
+    } finally {
+      buildBtn.disabled = false;
+    }
+  });
+}
+
 function init() {
+
   state.wallet = loadWallet();
   els.datePicker.value = state.date;
   els.datePicker.max = moscowDateInputValue();
@@ -1278,6 +1357,7 @@ function init() {
 
   bindViews();
   bindFilters();
+  bindSnapshotPanel();
   startAutoRefresh();
   loadAll();
 }

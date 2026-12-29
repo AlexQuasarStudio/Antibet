@@ -148,6 +148,56 @@ body {
 .refresh-btn:hover { border-color: var(--accent); }
 .refresh-btn.spinning svg { animation: spin 0.7s ease; }
 
+.snapshot-btn {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 38px;
+  padding: 0 13px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-card);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.2s, background 0.2s;
+}
+.snapshot-btn svg { width: 18px; height: 18px; flex: none; }
+.snapshot-btn:hover { border-color: var(--accent); }
+.snapshot-btn[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+
+.snapshot-panel {
+  max-width: 1180px;
+  margin: 14px auto 0;
+  width: calc(100% - 44px);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+}
+.snapshot-panel[hidden] { display: none; }
+.snapshot-panel-label { font-size: 0.82rem; font-weight: 600; color: var(--text-dim); }
+.snapshot-date-input {
+  font: inherit;
+  font-size: 0.86rem;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-elev);
+  color: var(--text);
+  outline: none;
+}
+.snapshot-date-input::-webkit-calendar-picker-indicator { filter: invert(0.85); cursor: pointer; }
+.snapshot-feedback { font-size: 0.78rem; color: var(--text-dim); }
+.snapshot-feedback.ok { color: var(--accent); }
+.snapshot-feedback.error { color: var(--live); }
+
 @keyframes spin { to { transform: rotate(360deg); } }
 
 .wrap {
@@ -285,6 +335,7 @@ body {
   grid-template-columns: 1fr;
   gap: 10px;
 }
+.matches[hidden] { display: none; }
 
 .match {
   display: flex;

@@ -377,6 +377,40 @@ async function route(req, res) {
       return;
     }
 
+    if (endpoint === 'snapshot') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'POST required' });
+        return;
+      }
+      const date = url.searchParams.get('date');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date || '')) {
+        sendJson(res, 400, { error: 'bad date (ожидается YYYY-MM-DD)' });
+        return;
+      }
+      try {
+        // динамический импорт — server.js (CJS) не может требовать ESM напрямую
+        const { buildSnapshot } = await import('./snapshot-builder.mjs');
+        const outDir = path.join(ROOT, 'data');
+        let existing = null;
+        try {
+          existing = JSON.parse(fs.readFileSync(path.join(outDir, `snapshot-${date}.json`), 'utf8'));
+        } catch { /* снимка нет — собираем с нуля */ }
+        const result = await buildSnapshot({ date, outDir, concurrency: 4, existing });
+        const matchedCount = Object.values(result.snapshot.matches).reduce((a, arr) => a + arr.length, 0);
+        sendJson(res, 200, {
+          ok: true,
+          date,
+          newCount: result.newCount,
+          reusedCount: result.reusedCount,
+          matchedCount,
+          errors: result.errors,
+        }, { maxAge: 0 });
+      } catch (err) {
+        sendJson(res, 502, { error: err.message });
+      }
+      return;
+    }
+
     sendJson(res, 404, { error: 'unknown api endpoint' });
     return;
   }

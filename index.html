@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Antibet — живой дашборд матчей 5×5 BudnesLiga: результаты, голы и статистика по дивизионам A, B, D и E">
   <title>Antibet — BudnesLiga 5×5</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -57,6 +58,16 @@
         <span class="summary-value" id="sum-goals">—</span>
         <span class="summary-label">голов</span>
       </div>
+
+      <div class="standings-wrap" id="standings-wrap" aria-label="Сводная таблица">
+        <h3 class="standings-title">Сводная таблица дивизиона</h3>
+        <table class="standings" id="standings-table">
+          <thead>
+            <tr><th>#</th><th>Команда</th><th>И</th><th>В</th><th>Н</th><th>П</th><th>З</th><th>ПР</th><th>Р</th><th>Очки</th></tr>
+          </thead>
+          <tbody id="standings-body"></tbody>
+        </table>
+      </div>
     </section>
 
 
@@ -68,6 +79,22 @@
     <nav class="tabs" aria-label="Дивизионы" id="tabs"></nav>
 
     <div id="status-line" class="status-line" aria-live="polite"></div>
+
+    <div class="filterbar" id="filterbar" role="toolbar" aria-label="Фильтры">
+      <div class="filter-chips" id="status-filters" role="tablist" aria-label="Статус">
+        <button class="filter-chip active" data-status="all" type="button">Все</button>
+        <button class="filter-chip" data-status="finished" type="button">Завершённые</button>
+        <button class="filter-chip" data-status="live" type="button">В лайве</button>
+        <button class="filter-chip" data-status="scheduled" type="button">Предстоящие</button>
+      </div>
+      <select id="team-filter" class="filter-select" aria-label="Команда">
+        <option value="all">Все команды</option>
+      </select>
+      <button id="sort-toggle" class="filter-sort" type="button" aria-label="Изменить сортировку">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Сначала свежие</span>
+      </button>
+    </div>
 
     <section id="matches" class="matches" aria-live="polite"></section>
 

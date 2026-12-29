@@ -54,6 +54,9 @@ const state = {
   snapshot: null, // { date, divisions, at } — замороженный снимок, явно помеченный
   view: 'matches', // 'matches' | 'report'
   wallet: null, // { balance, bets: [] }
+  filterStatus: 'all', // 'all' | 'finished' | 'live' | 'scheduled'
+  filterTeam: 'all',
+  sortFresh: true, // true = сначала свежие
 };
 
 /* ---------- DOM ---------- */
@@ -73,6 +76,10 @@ const els = {
   viewTabs: document.querySelectorAll('.view-tab'),
   viewMatches: $('#matches'),
   viewReport: $('#report-view'),
+  statusFilterChips: document.querySelectorAll('#status-filters .filter-chip'),
+  teamFilter: $('#team-filter'),
+  sortToggle: $('#sort-toggle'),
+  standingsBody: $('#standings-body'),
   reportTitle: $('#report-title'),
   reportProgressText: $('#report-progress-text'),
   reportProgressFill: $('#report-progress-fill'),
@@ -444,10 +451,85 @@ function renderReport() {
     els.reportTeams.appendChild(card);
   }
 
+  renderStandings(matches);
   renderRecommendation(matches);
   renderWallet(matches);
   renderSimulation(matches);
   renderHistory();
+}
+
+function standingsRows(matches) {
+  const teams = new Set();
+  for (const m of matches) { if (m.home) teams.add(m.home); if (m.away) teams.add(m.away); }
+  const rows = [...teams].map((t) => {
+    const st = teamStats(t, matches);
+    return {
+      team: t,
+      played: st.finished,
+      wins: st.wins,
+      draws: st.draws,
+      losses: st.losses,
+      gf: st.goalsFor,
+      ga: st.goalsAgainst,
+      diff: st.goalsFor - st.goalsAgainst,
+      points: st.wins * 3 + st.draws,
+    };
+  });
+  rows.sort((a, b) => b.points - a.points || b.diff - a.diff || b.gf - a.gf);
+  return rows;
+}
+
+function renderStandings(matches) {
+  if (!els.standingsBody) return;
+  const rows = standingsRows(matches);
+  if (!rows.length) {
+    els.standingsBody.innerHTML = '';
+    return;
+  }
+  const totalRows = rows.length;
+  els.standingsBody.innerHTML = rows.map((r, i) => `
+    <tr class="${i === 0 ? 'leader' : ''}">
+      <td class="st-pos">${i === 0 ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9L12 16.3l-5.3 2.8 1.1-5.9-4.3-4.1 5.9-.8L12 3z" stroke-linejoin="round"/></svg>' : i + 1}</td>
+      <td class="st-team">${escapeHtml(r.team)}</td>
+      <td>${r.played}</td>
+      <td>${r.wins}</td>
+      <td>${r.draws}</td>
+      <td>${r.losses}</td>
+      <td>${r.gf}</td>
+      <td>${r.ga}</td>
+      <td>${r.diff > 0 ? '+' : ''}${r.diff}</td>
+      <td class="st-points"><b>${r.points}</b></td>
+    </tr>
+  `).join('');
+  document.querySelectorAll('#standings-table .st-pos svg').forEach((el) => {});
+}
+
+function bindFilters() {
+  els.statusFilterChips.forEach((chip) => {
+    chip.addEventListener('click', () => {
+      state.filterStatus = chip.dataset.status;
+      els.statusFilterChips.forEach((c) => c.classList.toggle('active', c === chip));
+      renderMatches();
+    });
+  });
+  if (els.teamFilter) {
+    els.teamFilter.addEventListener('change', () => {
+      state.filterTeam = els.teamFilter.value;
+      renderMatches();
+    });
+  }
+  if (els.sortToggle) {
+    els.sortToggle.addEventListener('click', () => {
+      state.sortFresh = !state.sortFresh;
+      const span = els.sortToggle.querySelector('span');
+      if (span) span.textContent = state.sortFresh ? 'Сначала свежие' : 'Сначала старые';
+      renderMatches();
+    });
+  }
+}
+
+function refreshFiltersAfterLoad() {
+  refreshTeamOptions();
 }
 
 function renderRecommendation(matches) {
@@ -651,25 +733,53 @@ function renderTabs() {
   }
 }
 
-/* ---------- Сортировка: свежие снизу/сверху — по времени старта ---------- */
+/* ---------- Фильтры ---------- */
 
-function sortMatchesInPlace(matches) {
-  matches.sort((a, b) => {
+function filteredMatches(matches) {
+  let list = matches;
+  if (state.filterStatus !== 'all') list = list.filter((m) => m.status === state.filterStatus);
+  if (state.filterTeam !== 'all') list = list.filter((m) => m.home === state.filterTeam || m.away === state.filterTeam);
+  return list;
+}
+
+function sortedMatches(list) {
+  const sorted = [...list];
+  sorted.sort((a, b) => {
     const ta = a.timeText || '';
     const tb = b.timeText || '';
     if (ta === '' && tb === '') return 0;
-    if (ta === '') return 1; // неизвестные — внизу
+    if (ta === '') return 1;
     if (tb === '') return -1;
-    return tb.localeCompare(ta); // свежие сверху
+    return state.sortFresh ? tb.localeCompare(ta) : ta.localeCompare(tb);
   });
+  return sorted;
 }
 
-/* ---------- Рендер матчей ---------- */
+function refreshTeamOptions() {
+  const matches = collectAllMatches();
+  const teams = new Set();
+  for (const m of matches) { if (m.home) teams.add(m.home); if (m.away) teams.add(m.away); }
+  const selected = state.filterTeam;
+  const sorted = [...teams].sort((a, b) => a.localeCompare(b, 'ru'));
+  els.teamFilter.innerHTML = `<option value="all">Все команды</option>` +
+    sorted.map((t) => `<option value="${escapeAttr(t)}">${escapeHtml(t)}</option>`).join('');
+  if (sorted.includes(selected)) els.teamFilter.value = selected;
+  else { state.filterTeam = 'all'; els.teamFilter.value = 'all'; }
+}
+
+/* ---------- Сортировка ---------- */
+
+/* ---------- Сортировка: свежие снизу/сверху — по времени старта ---------- */
+
+function sortMatchesInPlace(matches) {
+  // оставляем только заглушку — сортировка теперь через sortedMatches (с учётом filterFresh)
+  return matches;
+}
 
 function renderMatches() {
   const entry = state.divisions.get(state.activeDivision);
   const matches = entry ? entry.matches : [];
-  sortMatchesInPlace(matches);
+  const filtered = sortedMatches(filteredMatches(matches));
 
   if (!matches.length) {
     els.matches.innerHTML = `
@@ -682,15 +792,47 @@ function renderMatches() {
     return;
   }
 
-  els.matches.innerHTML = '';
-  for (const m of matches) {
-    const card = document.createElement('article');
-    card.className = 'match' + (m.status === 'live' ? ' live' : '') + (m.loaded ? '' : ' is-loading');
+  if (!filtered.length) {
+    els.matches.innerHTML = `
+      <div class="empty-note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+          <path d="M4 6h16l-6.2 7.2V17l-3.4 2.4V14.4L4 7.8V6z" stroke-linejoin="round"/>
+          <path d="M6 4l12 16" stroke-linecap="round" opacity="0.5"/>
+        </svg>
+        <p>Нет матчей по выбранным фильтрам</p>
+      </div>`;
+    return;
+  }
 
-    // --- заголовок карточки: время, статус, таймы ---
+  els.matches.innerHTML = '';
+  for (const m of filtered) {
+    const card = document.createElement('article');
+
+    // --- исход: кто победитель, первый голящий ---
+    let homeWin = false, awayWin = false, firstGoalWin = false;
+    if (m.status === 'finished') {
+      if (m.homeScore > m.awayScore) homeWin = true;
+      else if (m.awayScore > m.homeScore) awayWin = true;
+      const g = firstGoal(m);
+      const winnerTeam = homeWin ? m.home : (awayWin ? m.away : null);
+      firstGoalWin = !!(g && winnerTeam && g.team === winnerTeam);
+    }
+
+    card.className = 'match'
+      + (m.status === 'live' ? ' live' : '')
+      + (m.loaded ? '' : ' is-loading')
+      + (homeWin ? ' home-win' : awayWin ? ' away-win' : '')
+      + (firstGoalWin ? ' first-goal-winner' : '');
+
+    // --- статусный бейдж ---
     const statusBadge = m.status === 'live' ? '<span class="match-status live">Live</span>'
       : m.status === 'finished' ? '<span class="match-status finished">Завершён</span>'
         : '<span class="match-status scheduled">Предстоит</span>';
+
+    // --- бейдж «победитель забил первым голом» ---
+    const firstGoalBadge = firstGoalWin
+      ? `<span class="first-goal-badge" title="Победитель забил в первом голе"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9L12 16.3l-5.3 2.8 1.1-5.9-4.3-4.1 5.9-.8L12 3z" stroke-linejoin="round"/></svg>Первым голом</span>`
+      : '';
 
     const periodLine = m.periodScore
       ? `<span class="match-period">Таймы · ${escapeHtml(m.periodScore)}</span>`
@@ -700,22 +842,23 @@ function renderMatches() {
       <div class="match-head">
         <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>
         ${statusBadge}
+        ${firstGoalBadge}
         ${periodLine}
       </div>`;
 
-    // --- тело: команды и счёт ---
-    const score = m.homeScore !== null && m.awayScore !== null
-      ? `<div class="score"><span class="num">${m.homeScore}</span><span class="sep">:</span><span class="num">${m.awayScore}</span></div>`
+    // --- команды и счёт ---
+    const scoreHtml = (m.homeScore !== null && m.awayScore !== null)
+      ? `<div class="score"><span class="num ${homeWin ? 'winner' : ''}">${m.homeScore}</span><span class="sep">:</span><span class="num ${awayWin ? 'winner' : ''}">${m.awayScore}</span></div>`
       : `<div class="score"><span class="pending">— : —</span></div>`;
 
     const body = `
       <div class="match-body">
-        <div class="team home">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></div>
-        ${score}
-        <div class="team away">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></div>
+        <div class="team home ${homeWin ? 'winner' : ''}">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></div>
+        ${scoreHtml}
+        <div class="team away ${awayWin ? 'winner' : ''}">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></div>
       </div>`;
 
-    // --- голы в раскрытом виде ---
+    // --- голы ---
     let goalsBlock = '';
     if (m.loaded) {
       if (m.goals && m.goals.length) {
@@ -733,7 +876,6 @@ function renderMatches() {
       goalsBlock = `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
     }
 
-    // --- счёт по таймам / итог ---
     card.innerHTML = `${head}${body}${goalsBlock}`;
     els.matches.appendChild(card);
   }
@@ -847,9 +989,11 @@ async function loadList() {
     renderStatus(`Не удалось обновить перечень: ${err.message}`, 'error');
   }
 
+  refreshTeamOptions();
   renderTabs();
   renderMatches();
   renderSummary();
+  if (state.view === 'report') renderReport();
   els.refreshBtn.classList.remove('spinning');
   state.loading = false;
   state.lastUpdate = new Date();
@@ -969,6 +1113,7 @@ function init() {
   });
 
   bindViews();
+  bindFilters();
   startAutoRefresh();
   loadList().then(() => loadDetailsInBackground());
 }

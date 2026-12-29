@@ -862,3 +862,153 @@ body {
   .report-head { align-items: flex-start; }
   .report-totals { width: 100%; }
 }
+
+/* ============ Фильтры ============ */
+
+.filterbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+}
+
+.filter-chips {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--bg-card);
+}
+
+.filter-chip {
+  border: none;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  padding: 6px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  white-space: nowrap;
+}
+
+.filter-chip:hover { color: var(--text); }
+.filter-chip.active { background: var(--accent-soft); color: var(--accent); }
+
+.filter-select {
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  padding: 8px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  color: var(--text);
+  outline: none;
+  cursor: pointer;
+}
+
+.filter-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font: inherit;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-dim);
+  padding: 8px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--bg-card);
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.filter-sort:hover { border-color: var(--accent); color: var(--accent); }
+.filter-sort svg { width: 15px; height: 15px; }
+
+/* ============ Подсветка победителя ============ */
+
+.match.home-win { border-color: rgba(248, 113, 113, 0.35); }
+.match.away-win { border-color: rgba(52, 211, 153, 0.35); }
+.match.first-goal-winner { box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.28), 0 8px 24px rgba(251, 191, 36, 0.06); }
+
+.team.winner .team-name { color: var(--text); }
+.match.home-win .team.home .team-name { color: #fca5a5; }
+.match.away-win .team.away .team-name { color: #86efac; }
+.match.home-win .score .num.winner { color: #fca5a5; }
+.match.away-win .score .num.winner { color: #86efac; }
+
+/* бейдж «победитель забил первым голом» */
+
+.first-goal-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.66rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--amber);
+  background: rgba(251, 191, 36, 0.12);
+  border: 1px solid rgba(251, 191, 36, 0.3);
+  padding: 3px 9px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.first-goal-badge svg { width: 11px; height: 11px; }
+
+/* ============ Сводная таблица ============ */
+
+.standings-wrap {
+  margin-top: 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  overflow: hidden;
+}
+
+.standings-title {
+  margin: 0;
+  padding: 12px 16px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--line);
+}
+
+.standings {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.standings th, .standings td {
+  padding: 9px 10px;
+  text-align: center;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.045);
+}
+
+.standings th {
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  font-weight: 700;
+}
+
+.standings td.st-team, .standings th:nth-child(2) { text-align: left; }
+.standings td.st-team { font-weight: 600; }
+.standings tr.leader td { background: linear-gradient(90deg, rgba(52, 211, 153, 0.09), transparent 70%); }
+.standings tr.leader .st-points b { color: var(--accent); font-size: 1rem; }
+.standings tr:last-child td { border-bottom: none; }
+.standings .st-pos svg { width: 13px; height: 13px; color: var(--amber); vertical-align: -2px; }
+.standings tr:hover td { background: rgba(255, 255, 255, 0.02); }

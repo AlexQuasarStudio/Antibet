@@ -59,11 +59,41 @@
       </div>
     </section>
 
+
+    <div class="view-switch" role="tablist" aria-label="Режим">
+      <button class="view-tab active" data-view="matches" role="tab" aria-selected="true">Матчи</button>
+      <button class="view-tab" data-view="report" role="tab" aria-selected="false">Отчёт и ставки</button>
+    </div>
+
     <nav class="tabs" aria-label="Дивизионы" id="tabs"></nav>
 
     <div id="status-line" class="status-line" aria-live="polite"></div>
 
     <section id="matches" class="matches" aria-live="polite"></section>
+
+    <section id="report-view" class="report" hidden>
+      <div class="report-head">
+        <div>
+          <h2 class="report-title" id="report-title">Отчёт по дивизиону</h2>
+          <div class="report-progress">
+            <span class="mini-dot" aria-hidden="true"></span>
+            <span id="report-progress-text">Загружаю…</span>
+            <div class="progress-bar" aria-hidden="true"><div id="report-progress-fill" class="progress-fill"></div></div>
+          </div>
+        </div>
+        <div class="report-totals" id="report-totals"></div>
+      </div>
+
+      <div class="report-grid">
+        <div class="teams-list" id="report-teams"></div>
+        <aside class="report-side">
+          <div class="side-box" id="recommendation-box"></div>
+          <div class="side-box" id="wallet-box"></div>
+          <div class="side-box" id="simulation-box"></div>
+          <div class="side-box" id="history-box"></div>
+        </aside>
+      </div>
+    </section>
   </main>
 
   <footer class="footer">

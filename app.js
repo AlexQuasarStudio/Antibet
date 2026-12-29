@@ -52,6 +52,8 @@ const state = {
   timer: null,
   loadGeneration: 0, // инкрементируется при смене даты — старый цикл прекращается
   snapshot: null, // { date, divisions, at } — замороженный снимок, явно помеченный
+  view: 'matches', // 'matches' | 'report'
+  wallet: null, // { balance, bets: [] }
 };
 
 /* ---------- DOM ---------- */
@@ -68,6 +70,18 @@ const els = {
   tabs: $('#tabs'),
   statusLine: $('#status-line'),
   matches: $('#matches'),
+  viewTabs: document.querySelectorAll('.view-tab'),
+  viewMatches: $('#matches'),
+  viewReport: $('#report-view'),
+  reportTitle: $('#report-title'),
+  reportProgressText: $('#report-progress-text'),
+  reportProgressFill: $('#report-progress-fill'),
+  reportTotals: $('#report-totals'),
+  reportTeams: $('#report-teams'),
+  recommendationBox: $('#recommendation-box'),
+  walletBox: $('#wallet-box'),
+  simulationBox: $('#simulation-box'),
+  historyBox: $('#history-box'),
 };
 
 /* ---------- Сетевые функции (локальный сервер) ---------- */
@@ -121,6 +135,476 @@ function formatTime(dateStr) {
   const parts = dateStr.split(' ');
   if (parts.length > 1) return parts[1].slice(0, 5);
   return dateStr.slice(11, 16);
+}
+
+/* ---------- Виртуальные деньги ---------- */
+
+const WALLET_KEY = 'antibet_wallet_v1';
+const WALLET_START = 10_000;
+
+function loadWallet() {
+  try {
+    const raw = localStorage.getItem(WALLET_KEY);
+    if (!raw) return { balance: WALLET_START, bets: [] };
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.balance !== 'number' || !Array.isArray(parsed.bets)) return { balance: WALLET_START, bets: [] };
+    return parsed;
+  } catch {
+    return { balance: WALLET_START, bets: [] };
+  }
+}
+
+function saveWallet() {
+  try { localStorage.setItem(WALLET_KEY, JSON.stringify(state.wallet)); } catch { /* приватный режим */ }
+}
+
+function walletReset() {
+  state.wallet = { balance: WALLET_START, bets: [] };
+  saveWallet();
+  renderReport();
+}
+
+function betEvaluate(bet) {
+  const m = collectAllMatches().find((x) => x.id === bet.matchId);
+  if (!m) return 'pending';
+  if (m.status !== 'finished') return 'pending';
+  if (bet.outcome === 'draw') return m.homeScore === m.awayScore ? 'won' : 'lost';
+  if (bet.outcome === 'home') return m.homeScore > m.awayScore ? 'won' : 'lost';
+  if (bet.outcome === 'away') return m.awayScore > m.homeScore ? 'won' : 'lost';
+  return 'pending';
+}
+
+function evaluateWallet() {
+  let changed = false;
+  for (const bet of state.wallet.bets) {
+    if (bet.status === 'pending') {
+      const result = betEvaluate(bet);
+      if (result !== 'pending') {
+        bet.status = result === 'won' ? 'won' : 'lost';
+        bet.payout = result === 'won' ? Math.round(bet.stake * 1.5) : 0;
+        state.wallet.balance += bet.payout - bet.stake;
+        changed = true;
+      }
+    }
+  }
+  if (changed) { saveWallet(); }
+}
+
+/* ---------- Статистика матча ---------- */
+
+function minSec(s) {
+  const parts = String(s || '').split(':').map((x) => Number(x));
+  if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) return parts[0] * 60 + parts[1];
+  return null;
+}
+
+function firstGoal(m) {
+  if (!m.goals || !m.goals.length) return null;
+  return [...m.goals].sort((a, b) => (minSec(a.minutes) ?? Infinity) - (minSec(b.minutes) ?? Infinity))[0] || null;
+}
+
+function periodSplits(m) {
+  const tokens = String(m.periodScore || '').trim().split(/\s+/).filter(Boolean);
+  const periods = [];
+  for (const t of tokens) {
+    const parts = t.split('-').map((x) => Number(x));
+    if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) periods.push([parts[0], parts[1]]);
+  }
+  return periods;
+}
+
+function cardCounts(m) {
+  const res = new Map(); // teamName -> { yellow: 0, red: 0 }
+  for (const e of (m.events || [])) {
+    if (!e) continue;
+    const id = e.event_id;
+    if (id !== 36 && id !== 37) continue;
+    const team = (e.params && e.params.team) || (e.is_home === true ? m.home : m.away);
+    if (!team) continue;
+    const entry = res.get(team) || { yellow: 0, red: 0 };
+    if (id === 36) entry.yellow += 1;
+    if (id === 37) entry.red += 1;
+    res.set(team, entry);
+  }
+  return res;
+}
+
+function teamCardTotals(teamName, matches) {
+  let yellow = 0, red = 0;
+  for (const m of matches) {
+    if (m.status !== 'finished' && m.status !== 'live') continue;
+    const cards = cardCounts(m);
+    const c = cards.get(teamName);
+    if (c) { yellow += c.yellow; red += c.red; }
+  }
+  return { yellow, red };
+}
+
+function teamStats(teamName, matches) {
+  const st = {
+    team: teamName,
+    played: 0, finished: 0, wins: 0, draws: 0, losses: 0,
+    goalsFor: 0, goalsAgainst: 0,
+    firstGoalMatches: 0, firstGoalWins: 0,
+    cards: 0, yellow: 0, red: 0,
+    p1Goals: 0, p2Goals: 0, avgGoals: 0, avgConceded: 0, winRate: 0,
+  };
+  for (const m of matches) {
+    if (m.status !== 'finished' && m.status !== 'live') continue;
+    const isHome = m.home === teamName;
+    const isAway = m.away === teamName;
+    if (!isHome && !isAway) continue;
+    const my = isHome ? m.homeScore : m.awayScore;
+    const their = isHome ? m.awayScore : m.homeScore;
+    if (my === null || their === null) continue;
+    st.played += 1;
+
+    const g = firstGoal(m);
+    const myFirst = g && g.team === teamName;
+    if (myFirst) st.firstGoalMatches += 1;
+
+    const finished = m.status === 'finished';
+    const p1 = periodSplits(m)[0];
+    const p2 = periodSplits(m)[1];
+    if (p1) st.p1Goals += isHome ? p1[0] : p1[1];
+    if (p2) st.p2Goals += isHome ? p2[0] : p2[1];
+
+    const cards = cardCounts(m).get(teamName);
+    if (cards) { st.yellow += cards.yellow; st.red += cards.red; st.cards += cards.yellow + cards.red; }
+
+    if (finished) {
+      st.finished += 1;
+      st.goalsFor += my;
+      st.goalsAgainst += their;
+      if (my > their) { st.wins += 1; if (myFirst) st.firstGoalWins += 1; }
+      else if (my < their) st.losses += 1;
+      else st.draws += 1;
+    }
+  }
+  if (st.finished > 0) {
+    st.winRate = Math.round((st.wins / st.finished) * 100);
+    st.avgGoals = st.goalsFor / st.finished;
+    st.avgConceded = st.goalsAgainst / st.finished;
+  }
+  if (st.played > 0) st.p1Goals = Number(st.p1Goals); // уже число
+  return st;
+}
+
+/* ---------- Рекомендация ---------- */
+
+function findNextMatch(matches) {
+  const scheduled = matches.filter((m) => m.status !== 'finished');
+  if (!scheduled.length) return null;
+  return [...scheduled].sort((a, b) => String(a.timeText || '99:99').localeCompare(String(b.timeText || '99:99')))[0] || null;
+}
+
+function recommendation(divisionKey, matches) {
+  const target = findNextMatch(matches);
+  if (!target) return { status: 'none', text: 'Все матчи дивизиона завершены — рекомендация не требуется.' };
+  const teams = [target.home, target.away];
+  const stats = teams.map((t) => teamStats(t, matches));
+  const [h, a] = stats;
+  const diff = h.winRate - a.winRate;
+  const totalGoals = (h.avgGoals || 0) + (a.avgGoals || 0);
+  const perTeamStr = `${h.team}: ${h.winRate}% выигрышей (${h.wins}/${h.finished}), в среднем ${h.avgGoals.toFixed(1)} гола`;
+  const perTeamStr2 = `${a.team}: ${a.winRate}% выигрышей (${a.wins}/${a.finished}), в среднем ${a.avgGoals.toFixed(1)} гола`;
+  if (Math.abs(diff) < 10) {
+    return {
+      status: 'neutral',
+      outcome: 'Нет явного фаворита',
+      text: `${perTeamStr}. ${perTeamStr2}. Впереди матч ${target.timeText || '—'} — ставка на исход не рекомендуется статистически; лучше не ставить.`,
+      match: target,
+    };
+  }
+  const favored = diff > 0 ? h : a;
+  const favoredSide = diff > 0 ? 'хозяева' : 'гости';
+  const favoredTeam = diff > 0 ? target.home : target.away;
+  return {
+    status: 'pick',
+    outcome: favoredTeam,
+    text: `Впереди матч ${target.home} vs ${target.away} (${target.timeText || '—'}). ${perTeamStr}. ${perTeamStr2}. По статистике побеждает ${favoredSide} — рекомендуется ставка на ${favoredSide}.`,
+    match: target,
+    betOutcome: diff > 0 ? 'home' : 'away',
+  };
+}
+
+/* ---------- Симуляция на исторических данных ---------- */
+
+function simulateHistory(divisionKey, matches) {
+  const finished = matches.filter((m) => m.status === 'finished');
+  if (!finished.length) return null;
+  // сводка команд по всему дивизиону
+  const teamNames = new Set();
+  for (const m of matches) { if (m.home) teamNames.add(m.home); if (m.away) teamNames.add(m.away); }
+  const winRates = new Map();
+  for (const t of teamNames) {
+    const st = teamStats(t, matches);
+    winRates.set(t, st.finished > 0 ? st.winRate : 0);
+  }
+  let bets = 0, wins = 0, pl = 0;
+  const stake = 100;
+  for (const m of finished) {
+    const hRate = winRates.get(m.home) || 0;
+    const aRate = winRates.get(m.away) || 0;
+    if (hRate === aRate) {
+      // пропустить ничьи-равные
+      continue;
+    }
+    const outcome = hRate > aRate ? 'home' : 'away';
+    const home = m.homeScore > m.awayScore;
+    const away = m.awayScore > m.homeScore;
+    const won = (outcome === 'home' && home) || (outcome === 'away' && away);
+    bets += 1;
+    if (won) { wins += 1; pl += stake * 0.5; } // прибыль = 0.5 × ставки при 1.5x выплате
+    else { pl -= stake; }
+  }
+  return {
+    matches: finished.length,
+    bets, wins,
+    pl,
+    roi: bets > 0 ? Math.round(((pl / (bets * stake)) || 0) * 100) : 0,
+  };
+}
+
+/* ---------- Вычисление и рендер отчёта ---------- */
+
+function computeDivisionMatches() {
+  const entry = state.divisions.get(state.activeDivision);
+  return entry ? entry.matches : [];
+}
+
+function renderReport() {
+  const div = CONFIG.divisions.find((d) => d.key === state.activeDivision);
+  if (!div) return;
+  const matches = computeDivisionMatches();
+  const divisionName = div.name;
+  const loaded = matches.filter((m) => m.loaded).length;
+  const finished = matches.filter((m) => m.status === 'finished');
+  const live = matches.filter((m) => m.status === 'live');
+
+  els.reportTitle.textContent = `Отчёт · ${divisionName}`;
+  els.reportProgressText.textContent = `Загружено ${loaded} из ${matches.length} матчей · ${finished.length} завершённых · ${live.length} в лайве`;
+  els.reportProgressFill.style.width = matches.length ? `${Math.round((loaded / matches.length) * 100)}%` : '0%';
+
+  // --- сводные показатели по разделу ---
+  let totalGoals = 0, p1Goals = 0, p2Goals = 0, yellow = 0, red = 0;
+  for (const m of finished) {
+    totalGoals += (m.homeScore ?? 0) + (m.awayScore ?? 0);
+    const periods = periodSplits(m);
+    if (periods[0]) p1Goals += periods[0][0] + periods[0][1];
+    if (periods[1]) p2Goals += periods[1][0] + periods[1][1];
+    const cards = cardCounts(m);
+    for (const c of cards.values()) { yellow += c.yellow; red += c.red; }
+  }
+  els.reportTotals.innerHTML = `
+    <div class="report-total-item"><b>${finished.length}</b><span>завершён</span></div>
+    <div class="report-total-item"><b>${totalGoals}</b><span>голов</span></div>
+    <div class="report-total-item"><b>${p1Goals || '—'}</b><span>Т1</span></div>
+    <div class="report-total-item"><b>${p2Goals || '—'}</b><span>Т2</span></div>
+    <div class="report-total-item"><b>${yellow}</b><span>жёлтые</span></div>
+    <div class="report-total-item"><b>${red}</b><span>красные</span></div>
+  `;
+
+  // --- команды в дивизионе ---
+  const teamNames = new Set();
+  for (const m of matches) { if (m.home) teamNames.add(m.home); if (m.away) teamNames.add(m.away); }
+  const teams = [...teamNames].map((t) => teamStats(t, matches)).sort((a, b) => (b.winRate - a.winRate) || (b.goalsFor - a.goalsFor));
+
+  els.reportTeams.innerHTML = '';
+  for (const st of teams) {
+    const teamMatch = matches.find((m) => m.home === st.team || m.away === st.team);
+    const logo = teamMatch ? (teamMatch.home === st.team ? teamMatch.logos.home : teamMatch.logos.away) : null;
+    const draws = st.draws ?? 0;
+    const card = document.createElement('div');
+    card.className = 'team-card';
+    card.innerHTML = `
+      <div class="team-card-head">
+        ${logo ? `<img class="team-logo" src="${escapeAttr(logo)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
+        <div>
+          <div class="team-name">${escapeHtml(st.team)}</div>
+          <div class="team-sub">${st.finished} матчей · ${st.wins} побед · ${draws} ничьих · ${st.losses} поражений</div>
+        </div>
+      </div>
+      <div class="team-stats">
+        <div class="stat"><b>${st.winRate}%</b><span>победы</span></div>
+        <div class="stat"><b>${st.goalsFor}</b><span>забито</span></div>
+        <div class="stat"><b>${st.goalsAgainst}</b><span>пропущено</span></div>
+        <div class="stat"><b>${st.avgGoals.toFixed(1)}</b><span>гола/матч</span></div>
+        <div class="stat"><b>${st.firstGoalMatches}</b><span>первым голом</span></div>
+        <div class="stat"><b>${st.firstGoalWins}</b><span>+1 гол → победа</span></div>
+        <div class="stat"><b>${st.yellow}/${st.red}</b><span>ж/к карточки</span></div>
+        <div class="stat"><b>${st.p1Goals}/${st.p2Goals}</b><span>Т1/Т2</span></div>
+      </div>
+      <div class="team-goals-bar">
+        <span>${st.goalsFor}:${st.goalsAgainst}</span>
+        <div class="bar"><i style="width:${st.goalsFor + st.goalsAgainst > 0 ? Math.round((st.goalsFor / (st.goalsFor + st.goalsAgainst)) * 100) : 50}%"></i></div>
+        <span>${st.winRate}%</span>
+      </div>
+    `;
+    els.reportTeams.appendChild(card);
+  }
+
+  renderRecommendation(matches);
+  renderWallet(matches);
+  renderSimulation(matches);
+  renderHistory();
+}
+
+function renderRecommendation(matches) {
+  const rec = recommendation(state.activeDivision, matches);
+  const svg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 19V8l4.5 4.5L12 9l6.5 5L20 10" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  if (rec.status === 'none') {
+    els.recommendationBox.innerHTML = `<h3>${svg}Рекомендация</h3><div class="recommendation-body">${escapeHtml(rec.text)}</div>`;
+    return;
+  }
+  const outcomeLine = rec.status === 'pick' ? `Ставка на ${rec.outcome}` : rec.outcome;
+  els.recommendationBox.innerHTML = `
+    <h3>${svg}Рекомендация</h3>
+    <div class="recommendation-body">
+      <div class="rec-outcome">${escapeHtml(outcomeLine)}</div>
+      ${escapeHtml(rec.text)}
+      <div class="rec-note">Эвристика по данным дивизиона за день — не гарантия и не реальный совет по ставкам.</div>
+    </div>
+  `;
+}
+
+function renderWallet(matches) {
+  const w = state.wallet;
+  const scheduled = matches.filter((m) => m.status !== 'finished');
+  const history = w.bets.slice().reverse();
+  const wins = w.bets.filter((b) => b.status === 'won').length;
+  const losses = w.bets.filter((b) => b.status === 'lost').length;
+  const pending = w.bets.filter((b) => b.status === 'pending').length;
+
+  const options = scheduled.length
+    ? scheduled.map((m) => `<option value="${m.id}">${escapeHtml(m.home)} vs ${escapeHtml(m.away)} · ${escapeHtml(m.timeText || '—')}</option>`).join('')
+    : `<option value="">нет предстоящих матчей</option>`;
+
+  els.walletBox.innerHTML = `
+    <h3>${svgWallet()}Виртуальные деньги</h3>
+    <div class="wallet-balance">
+      <b>${w.balance.toLocaleString('ru-RU')} ₽</b>
+      <span>виртуальные · ${wins} выигрыша · ${losses} проигрыш · ${pending} в ожидании</span>
+    </div>
+    <div class="wallet-form">
+      <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
+      <select id="wallet-outcome" aria-label="Исход">
+        <option value="home">Победа хозяев</option>
+        <option value="draw">Ничья</option>
+        <option value="away">Победа гостей</option>
+      </select>
+      <input type="number" id="wallet-stake" min="10" step="10" value="100" aria-label="Ставка">
+      <button class="btn primary" id="wallet-place" type="button">Ставка</button>
+    </div>
+    <div class="wallet-actions">
+      <button class="btn danger" id="wallet-reset" type="button">Сбросить кошелёк</button>
+      <span style="font-size:.72rem;color:var(--text-dim);align-self:center">виртуальные деньги · не реальные ставки</span>
+    </div>
+  `;
+
+  const placeBtn = document.getElementById('wallet-place');
+  if (placeBtn) {
+    placeBtn.addEventListener('click', () => {
+      const matchSel = document.getElementById('wallet-match');
+      const outcomeSel = document.getElementById('wallet-outcome');
+      const stakeInput = document.getElementById('wallet-stake');
+      const matchId = Number(matchSel.value);
+      const outcome = outcomeSel.value;
+      const stake = Number(stakeInput.value);
+      if (!matchId) return;
+      if (!stake || stake < 10) return;
+      if (stake > w.balance) return;
+      w.balance -= stake;
+      w.bets.push({ id: Date.now(), matchId, outcome, stake, status: 'pending', payout: 0 });
+      saveWallet();
+      renderReport();
+    });
+  }
+  const resetBtn = document.getElementById('wallet-reset');
+  if (resetBtn) {
+    resetBtn.addEventListener('click', () => {
+      if (confirm('Сбросить виртуальный кошелёк и историю ставок?')) walletReset();
+    });
+  }
+}
+
+function renderSimulation(matches) {
+  const sim = simulateHistory(state.activeDivision, matches);
+  const svg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 19V9l6 6 4-5 6 6" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 9h4v4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  if (!sim) {
+    els.simulationBox.innerHTML = `<h3>${svg}Симуляция истории</h3><div class="simulation-body">Нет завершённых матчей для симуляции.</div>`;
+    return;
+  }
+  const svgPayout = sim.pl >= 0 ? 'var(--accent)' : 'var(--live)';
+  els.simulationBox.innerHTML = `
+    <h3>${svg}Симуляция истории</h3>
+    <div class="simulation-body">
+      <div>Симуляция завершенных матчей: <b>${sim.matches}</b></div>
+      <div>Сделок: <b>${sim.bets}</b> · выигрыш: <b>${sim.wins}</b> (${sim.bets ? Math.round((sim.wins / sim.bets) * 100) : 0}%)</div>
+      <div class="sim-outcome" style="color:${svgPayout}">Итоговый результат: ${sim.pl >= 0 ? '+' : ''}${sim.pl} ₽</div>
+      <div class="sim-note">Иллюстративный прогон включений, если ставить 100 ₽ на фаворита, вычисленного по итогам дивизиона. С учётом итогов — не прогноз. Исторических данных за прошлые дни нет.</div>
+    </div>
+  `;
+}
+
+function renderHistory() {
+  const svg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/></svg>`;
+  const history = state.wallet.bets.slice().reverse();
+  const totalStake = state.wallet.bets.reduce((a, b) => a + b.stake, 0);
+  const totalWon = state.wallet.bets.filter((b) => b.status === 'won').reduce((a, b) => a + b.payout - b.stake, 0);
+  const losses = state.wallet.bets.filter((b) => b.status === 'lost').reduce((a, b) => a + b.stake, 0);
+  const wins = state.wallet.bets.filter((b) => b.status === 'won').length;
+
+  const rows = history.map((b) => {
+    const m = collectAllMatches().find((x) => x.id === b.matchId);
+    const label = m ? `${escapeHtml(m.home)} vs ${escapeHtml(m.away)}` : `матч #${b.matchId}`;
+    const statusText = b.status === 'won' ? 'выигрыш' : b.status === 'lost' ? 'проигрыш' : 'ожидание';
+    const statusClass = b.status === 'won' ? 'won' : b.status === 'lost' ? 'lost' : 'pending';
+    const payout = b.status === 'won' ? `+${Math.round(b.payout - b.stake)} ₽` : '—';
+    return `
+      <div class="bet-row">
+        <span class="bet-main">${label} · ${escapeHtml(b.outcome)}</span>
+        <span class="bet-stake">${b.stake} ₽</span>
+        <span class="bet-result ${statusClass}">${statusText} ${payout}</span>
+      </div>`;
+  }).join('');
+
+  els.historyBox.innerHTML = `
+    <h3>${svg}История ставок</h3>
+    <div class="wallet-history">${rows || '<div style="color:var(--text-dim);font-size:.82rem">Пока нет ставок. Сделайте первую ставку на предстоящий матч.</div>'}</div>
+    ${state.wallet.bets.length ? `<div class="history-total"><span>Итого в ставки: <b>${totalStake} ₽</b></span><span>Прибыль: <b style="color:${totalWon - losses >= 0 ? 'var(--accent)' : 'var(--live)'}">${totalWon - losses >= 0 ? '+' : ''}${totalWon - losses} ₽</b></span></div>` : ''}
+  `;
+}
+
+function svgWallet() {
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M16 12h.01" stroke-linecap="round" stroke-width="2.4"/><path d="M3 9h18"/></svg>`;
+}
+
+/* ---------- Переключатель видов ---------- */
+
+function setView(view) {
+  state.view = view;
+  els.viewTabs.forEach((b) => {
+    const active = b.dataset.view === view;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  if (view === 'matches') {
+    els.viewMatches.hidden = false;
+    els.viewReport.hidden = true;
+    document.querySelector('.tabs').style.display = '';
+  } else {
+    els.viewMatches.hidden = true;
+    els.viewReport.hidden = false;
+    document.querySelector('.tabs').style.display = '';
+  }
+  if (view === 'report') renderReport();
+}
+
+function bindViews() {
+  els.viewTabs.forEach((btn) => {
+    btn.addEventListener('click', () => setView(btn.dataset.view));
+  });
 }
 
 /* ---------- Сводка ---------- */
@@ -313,6 +797,7 @@ async function ensureMatchLoaded(m, { force = false } = {}) {
   }
   renderMatches();
   renderSummary();
+  if (state.view === 'report') renderReport();
 }
 
 /* ---------- Загрузка списка матчей ---------- */
@@ -431,6 +916,7 @@ function applyMatchData(m, data) {
   m.events = Array.isArray(data.events) ? data.events : [];
   m.goals = Array.isArray(data.goals) ? data.goals : extractGoals(m.events);
   m.loaded = true;
+  evaluateWallet();
 }
 
 function renderStatus(text, kind) {
@@ -463,6 +949,7 @@ function startAutoRefresh() {
 /* ---------- События ---------- */
 
 function init() {
+  state.wallet = loadWallet();
   els.datePicker.value = state.date;
   els.datePicker.max = moscowDateInputValue();
 
@@ -481,6 +968,7 @@ function init() {
     if (!state.loading) loadAll();
   });
 
+  bindViews();
   startAutoRefresh();
   loadList().then(() => loadDetailsInBackground());
 }

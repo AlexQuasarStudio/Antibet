@@ -2,7 +2,8 @@
 
 /* ============================================================
    Antibet — живой дашборд 5×5 BudnesLiga
-   Данные: локальный сервер (прокси Big Sports API)
+   Человеческий ритм: перечень - один раз, голы - по одному,
+   лениво, без параллельных штурмов.
    ============================================================ */
 
 const CONFIG = {
@@ -12,7 +13,8 @@ const CONFIG = {
     { key: 'd', name: 'Дивизион D', short: 'D' },
     { key: 'e', name: 'Дивизион E', short: 'E' },
   ],
-  pollMs: 15000,
+  pollMs: 60_000,
+  loaderDelayMs: 1_200,
   timezone: 'Europe/Moscow',
 };
 
@@ -45,8 +47,11 @@ const state = {
   activeDivision: 'a',
   divisions: new Map(), // key -> { division, matches: [match] }
   loading: false,
+  listLoaded: false,
   lastUpdate: null,
   timer: null,
+  loadGeneration: 0, // инкрементируется при смене даты — старый цикл прекращается
+  snapshot: null, // { date, divisions, at } — замороженный снимок, явно помеченный
 };
 
 /* ---------- DOM ---------- */
@@ -136,11 +141,13 @@ function renderSummary() {
   const finished = all.filter((m) => m.status === 'finished').length;
   const live = all.filter((m) => m.status === 'live').length;
   const goals = all.reduce((acc, m) => acc + (m.goals ? m.goals.length : 0), 0);
+  const loaded = all.filter((m) => m.loaded).length;
 
   els.sumTotal.textContent = all.length;
   els.sumFinished.textContent = finished;
   els.sumLive.textContent = live;
   els.sumGoals.textContent = goals;
+  els.statusLine.dataset.loaded = `${loaded}/${all.length}`;
 }
 
 /* ---------- Рендер вкладок ---------- */
@@ -162,11 +169,25 @@ function renderTabs() {
   }
 }
 
+/* ---------- Сортировка: свежие снизу/сверху — по времени старта ---------- */
+
+function sortMatchesInPlace(matches) {
+  matches.sort((a, b) => {
+    const ta = a.timeText || '';
+    const tb = b.timeText || '';
+    if (ta === '' && tb === '') return 0;
+    if (ta === '') return 1; // неизвестные — внизу
+    if (tb === '') return -1;
+    return tb.localeCompare(ta); // свежие сверху
+  });
+}
+
 /* ---------- Рендер матчей ---------- */
 
 function renderMatches() {
   const entry = state.divisions.get(state.activeDivision);
   const matches = entry ? entry.matches : [];
+  sortMatchesInPlace(matches);
 
   if (!matches.length) {
     els.matches.innerHTML = `
@@ -189,7 +210,8 @@ function renderMatches() {
 
     const statusBadge = m.status === 'live' ? '<span class="match-status live">Live</span>'
       : m.status === 'finished' ? '<span class="match-status finished">Завершён</span>'
-        : '<span class="match-status scheduled">Предстоит</span>';
+        : m.loaded ? '<span class="match-status scheduled">Предстоит</span>'
+          : '<span class="match-status pending">Загрузка…</span>';
 
     const score = m.homeScore !== null && m.awayScore !== null
       ? `<span class="num">${m.homeScore}</span><span class="sep">:</span><span class="num">${m.awayScore}</span>`
@@ -235,9 +257,30 @@ function escapeAttr(s) {
 /* ---------- Модалка матча ---------- */
 
 function openModal(m) {
+  // откроем модалку сразу и убежим в загрузку, если данных нет
+  renderModalContent(m, 'loading');
+  els.modal.hidden = false;
+  document.body.style.overflow = 'hidden';
+  ensureMatchLoaded(m, { force: m.status === 'live' }).then(() => renderModalContent(m, 'ready')).catch(() => renderModalContent(m, 'ready'));
+}
+
+function renderModalContent(m, mode) {
+  if (mode === 'loading') {
+    els.modalContent.innerHTML = `
+      <div class="modal-kicker">${escapeHtml(divNameOf(m))} · ${escapeHtml(m.timeText || '')} · МСК</div>
+      <div class="modal-title-block">
+        <div class="team home">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></div>
+        <div class="modal-score"><span class="sep">· · ·</span></div>
+        <div class="team away">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></div>
+      </div>
+      <div class="modal-loading">Загружаю голы и детали матча…</div>
+    `;
+    return;
+  }
+
   const goalsBlock = m.goals && m.goals.length
     ? `<div class="goals-timeline">${m.goals.map((g) => goalRow(g, m)).join('')}</div>`
-    : `<div class="empty-note" style="margin-top:14px">Голов пока нет</div>`;
+    : (m.loaded ? `<div class="empty-note" style="margin-top:14px">Голов пока нет</div>` : `<div class="modal-loading">Детали матча ещё не загрузились</div>`);
 
   const eventsBlock = m.events && m.events.length
     ? `<div class="event-log"><h3>Ход матча</h3>${m.events.map((e) => eventRow(e)).join('')}</div>`
@@ -257,9 +300,6 @@ function openModal(m) {
     ${goalsBlock}
     ${eventsBlock}
   `;
-
-  els.modal.hidden = false;
-  document.body.style.overflow = 'hidden';
 }
 
 function divNameOf(m) {
@@ -300,83 +340,124 @@ function initModal() {
   });
 }
 
-/* ---------- Загрузка ---------- */
+/* ---------- Ленивая загрузка деталей матча (как живой человек — по одному) ---------- */
 
-async function loadAll() {
+const inFlight = new Set();
+
+async function ensureMatchLoaded(m, { force = false } = {}) {
+  if (!force && m.loaded && m.status !== 'live') return;
+  if (inFlight.has(m.id)) {
+    while (inFlight.has(m.id)) await new Promise((r) => setTimeout(r, 100));
+    return;
+  }
+  inFlight.add(m.id);
+  try {
+    const data = await fetchMatchInfo(m.id);
+    if (data) applyMatchData(m, data);
+  } catch (err) {
+    // оставляем со старыми данными
+  } finally {
+    inFlight.delete(m.id);
+  }
+  renderMatches();
+  renderSummary();
+}
+
+/* ---------- Загрузка списка матчей ---------- */
+
+async function loadList() {
+  state.listLoaded = true;
   state.loading = true;
-  renderStatus('Загружаю данные Big Sports…', 'loading');
+  renderStatus('Загружаю перечень матчей…', 'loading');
   els.refreshBtn.classList.add('spinning');
-
-  let errors = [];
 
   try {
     const data = await fetchDivisions(state.date);
+    state.snapshot = data && data._meta && data._meta.snapshot ? data._meta : null;
     for (const div of CONFIG.divisions) {
       const list = Array.isArray(data[div.key]) ? data[div.key] : [];
-      const matches = list.map((raw) => ({
-        id: raw.id,
-        title: raw.title || '',
-        division: div.key,
-        ...parseTitle(raw.title || ''),
-        homeScore: typeof raw.homeScore === 'number' ? raw.homeScore : null,
-        awayScore: typeof raw.awayScore === 'number' ? raw.awayScore : null,
-        seasonId: raw.seasonId || null,
-        loaded: false,
-        events: [],
-        goals: [],
-        status: 'scheduled',
-        periodScore: null,
-        timeText: null,
-        logos: { home: null, away: null },
-      }));
+      const prev = state.divisions.get(div.key);
+      const prevById = new Map(prev ? prev.matches.map((m) => [m.id, m]) : []);
+      const matches = list.map((raw) => {
+        const p = prevById.get(raw.id);
+        const title = raw.title || '';
+        const { home, away } = parseTitle(title);
+        const homeScore = typeof raw.homeScore === 'number' ? raw.homeScore : (p ? p.homeScore : null);
+        const awayScore = typeof raw.awayScore === 'number' ? raw.awayScore : (p ? p.awayScore : null);
+        return {
+          id: raw.id,
+          title,
+          division: div.key,
+          home: p ? p.home : (raw.home || home),
+          away: p ? p.away : (raw.away || away),
+          homeScore,
+          awayScore,
+          seasonId: raw.seasonId || null,
+          loaded: p ? p.loaded : raw.loaded === true,
+          events: p ? p.events : (raw.events || []),
+          goals: p ? p.goals : (raw.goals || []),
+          status: p ? p.status : (raw.status || (homeScore !== null && awayScore !== null ? 'finished' : 'scheduled')),
+          periodScore: p ? p.periodScore : (raw.periodScore ?? null),
+          timeText: p ? p.timeText : (raw.timeText ?? null),
+          logos: p ? p.logos : (raw.logos || { home: null, away: null }),
+        };
+      });
       state.divisions.set(div.key, { division: div, matches });
     }
   } catch (err) {
-    errors.push(err.message);
-    for (const div of CONFIG.divisions) {
-      state.divisions.set(div.key, { division: div, matches: [] });
-    }
+    // список не дошёл — показываем старую информацию, не чистим данные
+    state.snapshot = null;
+    renderStatus(`Не удалось обновить перечень: ${err.message}`, 'error');
   }
 
-  const allMatches = collectAllMatches();
   renderTabs();
   renderMatches();
   renderSummary();
-
-  // Загружаем детали матча с ограниченной параллельностью
-  const concurrency = 5;
-  let i = 0;
-  const workers = Array.from({ length: Math.min(concurrency, Math.max(allMatches.length, 1)) }, async () => {
-    while (i < allMatches.length) {
-      const idx = i++;
-      const m = allMatches[idx];
-      try {
-        const data = await fetchMatchInfo(m.id);
-        if (data) applyMatchData(m, data);
-      } catch (err) {
-        // матч без данных оставляем как есть
-      }
-      renderMatches();
-      renderSummary();
-      renderTabs();
-    }
-  });
-  await Promise.all(workers);
-
+  els.refreshBtn.classList.remove('spinning');
   state.loading = false;
   state.lastUpdate = new Date();
-  els.refreshBtn.classList.remove('spinning');
+}
 
-  const finished = collectAllMatches().filter((m) => m.status === 'finished');
-  const live = collectAllMatches().filter((m) => m.status === 'live');
+/* ---------- Фоновая загрузка деталей ----------
+   По одному матчу за раз, по одному за раз с задержкой —
+   ровно так, как человек смотрит матч за матчем. */
 
-  if (errors.length) {
-    renderStatus(`Ошибка загрузки перечня матчей: ${errors.join('; ')}`, 'error');
+async function loadDetailsInBackground() {
+  const gen = ++state.loadGeneration;
+  const all = collectAllMatches().filter((m) => !m.loaded || m.status === 'live');
+  // сначала активный дивизион
+  const act = all.filter((m) => m.division === state.activeDivision);
+  const others = all.filter((m) => m.division !== state.activeDivision);
+  const order = [...act, ...others];
+
+  const total = order.length;
+  let done = 0;
+  for (const m of order) {
+    if (state.loadGeneration !== gen) return;
+    await ensureMatchLoaded(m, { force: m.status === 'live' });
+    if (state.loadGeneration !== gen) return;
+    done += 1;
+    renderStatus(`Загружаю свежие данные… ${done}/${total}`, 'loading');
+    if (m.loaded) {
+      // небольшое паузирование между запросами — как у живого человека
+      await new Promise((r) => setTimeout(r, CONFIG.loaderDelayMs));
+    }
+  }
+}
+
+async function loadAll() {
+  await loadList();
+  await loadDetailsInBackground();
+  renderTabs();
+  renderMatches();
+  renderSummary();
+  const loaded = collectAllMatches().filter((m) => m.loaded).length;
+  const total = collectAllMatches().length;
+  const snapAt = state.snapshot && state.snapshot.at ? state.snapshot.at : null;
+  if (snapAt) {
+    renderStatus(`Снимок за ${state.snapshot.date} (${snapAt}) · сервер недоступен — показаны замороженные данные · детали ${loaded}/${total}`, 'error');
   } else {
-    const parts = [];
-    if (live.length) parts.push(`${live.length} в лайве`);
-    if (finished.length) parts.push(`${finished.length} завершено`);
-    renderStatus(`Обновлено ${timeNow()} · ${parts.join(' · ')}`, '');
+    renderStatus(`Обновлено ${timeNow()} · детали загружены ${loaded}/${total}`, '');
   }
 }
 
@@ -439,6 +520,8 @@ function init() {
   els.datePicker.addEventListener('change', () => {
     state.date = els.datePicker.value || state.date;
     state.divisions.clear();
+    state.listLoaded = false;
+    state.loadGeneration++;
     loadAll();
   });
 
@@ -446,24 +529,9 @@ function init() {
     if (!state.loading) loadAll();
   });
 
-  // сортировка: свежие матчи сверху
-  sortMatches();
-
   initModal();
   startAutoRefresh();
-  loadAll();
-}
-
-function sortMatches() {
-  for (const entry of state.divisions.values()) {
-    if (Array.isArray(entry.matches)) {
-      entry.matches.sort((a, b) => {
-        const ta = (a.timeText || '00:00');
-        const tb = (b.timeText || '00:00');
-        return tb.localeCompare(ta);
-      });
-    }
-  }
+  loadList().then(() => loadDetailsInBackground());
 }
 
 init();

@@ -652,3 +652,24 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+.match-status.pending { color: var(--text-dim); background: rgba(255, 255, 255, 0.05); }
+
+.modal-loading {
+  text-align: center;
+  color: var(--text-dim);
+  padding: 28px 10px;
+  font-size: 0.86rem;
+  line-height: 1.6;
+}
+
+.modal-loading::after {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  margin-left: 6px;
+  animation: pulse 1.4s infinite;
+}

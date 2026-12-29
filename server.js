@@ -2,13 +2,18 @@
 
 /* ============================================================
    Antibet — локальный сервер
-   Проксирует Big Sports (их API недоступен напрямую с localhost)
-   и отдаёт статический дашборд. Без внешних зависимостей.
+   Вежливый прокси Big Sports:
+   - один исходящий запрос за раз (очередь), пауза между запросами;
+   - давноживущий кэш завершённых матчей (они не меняются);
+   - честный откат: при сбое возвращаем stale-кэш, не ждём молча;
+   - честный отклик 502 с причиной, если данных нет.
+   Без внешних зависимостей.
    ============================================================ */
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
 
 const PORT = Number(process.env.PORT || 3000);
 const ROOT = __dirname;
@@ -27,12 +32,19 @@ const MATCH_INFO = 'https://bigsports.ru/matchvnew/assets/api/';
 /* ---------- Кэш ---------- */
 
 const cache = new Map();
-const CACHE_TTL = { matches: 10_000, match: 8_000 };
+// завершённые матчи не меняются — держим часами
+const CACHE_TTL = {
+  list: 90_000,
+  finished: 6 * 60 * 60_000,
+  live: 30_000,
+};
 
-function cacheGet(key) {
+function cacheGet(key, { allowStale = false } = {}) {
   const item = cache.get(key);
-  if (item && Date.now() - item.ts < item.ttl) return item.data;
-  cache.delete(key);
+  if (!item) return null;
+  const age = Date.now() - item.ts;
+  if (age < item.ttl) return item.data;
+  if (allowStale) return item.data;
   return null;
 }
 
@@ -40,7 +52,24 @@ function cacheSet(key, data, ttl) {
   cache.set(key, { data, ts: Date.now(), ttl });
 }
 
-const https = require('https');
+/* ---------- Очередь исходящих запросов ----------
+   Человеческий ритм: один запрос в момент времени,
+   минимум 1.5 секунды между начальными заходами. */
+
+let outboundChain = Promise.resolve();
+let lastOutboundAt = 0;
+const MIN_GAP_MS = 1500;
+
+function throttle(fn) {
+  const task = outboundChain.then(async () => {
+    const wait = Math.max(0, lastOutboundAt + MIN_GAP_MS - Date.now());
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastOutboundAt = Date.now();
+    return fn();
+  });
+  outboundChain = task.catch(() => {});
+  return task;
+}
 
 /* ---------- HTTP-утилиты ---------- */
 
@@ -75,9 +104,14 @@ function fetchJson(url, headers = {}) {
       }
     );
     req.on('error', reject);
-    req.setTimeout(15000, () => req.destroy(new Error('timeout')));
+    req.setTimeout(20000, () => req.destroy(new Error('timeout')));
     req.end();
   });
+}
+
+function outboundFetch(url, headers = {}) {
+  // Один исходящий запрос за раз через глобальную очередь
+  return throttle(() => fetchJson(url, headers));
 }
 
 function sendJson(res, statusCode, obj) {
@@ -137,10 +171,24 @@ function moscowDateString(d = new Date()) {
 }
 
 function toRuDate(value) {
-  // input: "YYYY-MM-DD" (MSK) → "DD.MM.YYYY" для API
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
   const [y, m, d] = value.split('-');
   return `${d}.${m}.${y}`;
+}
+
+function loadSnapshot(key, dateValue) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) return null;
+  const file = path.join(ROOT, `snapshot-${dateValue}.json`);
+  if (!fs.existsSync(file)) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (data._date !== dateValue) return null;
+    const matches = data.matches && data.matches[key];
+    if (!Array.isArray(matches) || !matches.length) return null;
+    return { matches, snapshot: true, at: data._at || null };
+  } catch {
+    return null;
+  }
 }
 
 async function getDivisionMatches(key, dateValue) {
@@ -148,15 +196,25 @@ async function getDivisionMatches(key, dateValue) {
   if (!div) throw new Error('unknown division');
   const ruDate = toRuDate(dateValue) || moscowDateString();
   const cacheKey = `matches:${key}:${ruDate}`;
-  const cached = cacheGet(cacheKey);
-  if (cached) return cached;
+  const fresh = cacheGet(cacheKey);
+  if (fresh) return { matches: fresh, snapshot: false, at: null };
 
   const url = `${MASS_MEDIA}?league=${div.id}&date=${encodeURIComponent(ruDate)}&status=4&apikey=${API_KEY}`;
-  const json = await fetchJson(url, {
-    Referer: 'https://bigsports.ru/',
-    Origin: 'https://bigsports.ru',
-    'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
-  });
+  let json;
+  try {
+    json = await outboundFetch(url, {
+      Referer: 'https://bigsports.ru/',
+      Origin: 'https://bigsports.ru',
+      'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36',
+    });
+  } catch (err) {
+    // честно: живые данные недоступны — покажем снимок той же даты с явной меткой
+    const stale = cacheGet(cacheKey, { allowStale: true });
+    if (stale) return { matches: stale, snapshot: true, at: null };
+    const snapshot = loadSnapshot(key, dateValue);
+    if (snapshot) return snapshot;
+    throw new Error(`перечень ${div.name} недоступен: ${err.message}`);
+  }
 
   const matches = [];
   for (const seasonKey of Object.keys(json)) {
@@ -165,8 +223,8 @@ async function getDivisionMatches(key, dateValue) {
       const entry = season[matchId];
       const obj = entry && entry.object ? entry.object : {};
       const title = obj.post_title || '';
-      const homeScore = entry && entry.home_score !== '' ? entry.home_score : null;
-      const awayScore = entry && entry.away_score !== '' ? entry.away_score : null;
+      const homeScore = entry && entry.home_score !== '' && entry.home_score !== null ? entry.home_score : null;
+      const awayScore = entry && entry.away_score !== '' && entry.away_score !== null ? entry.away_score : null;
       matches.push({
         id: entry && entry.id ? entry.id : Number(matchId),
         title,
@@ -178,20 +236,11 @@ async function getDivisionMatches(key, dateValue) {
     }
   }
 
-  cacheSet(cacheKey, matches, CACHE_TTL.matches);
-  return matches;
+  cacheSet(cacheKey, matches, CACHE_TTL.list);
+  return { matches, snapshot: false, at: null };
 }
 
-async function getMatchInfo(matchId) {
-  const key = `match:${matchId}`;
-  const cached = cacheGet(key);
-  if (cached) return cached;
-
-  const url = `${MATCH_INFO}?endpoint=match/info&match_id=${matchId}&site=b&lang=ru&team_lang=en`;
-  const json = await fetchJson(url);
-  if (!json || !json.is_success || !json.data) return null;
-
-  const data = json.data;
+function normalizeMatch(data) {
   const info = data.gameInfo || {};
   const score = info.score || {};
   const events = Array.isArray(data.events) ? data.events : [];
@@ -206,29 +255,53 @@ async function getMatchInfo(matchId) {
       clock: e.timeevent || null,
     }));
 
-  const result = {
-    gameInfo: {
-      division_name: info.division_name || null,
-      division_id: info.division_id || null,
-      date: info.date || null,
-      score_period: score.score_period || null,
-      livematch: info.livematch || null,
-      sport: info.sport || null,
-      score: {
-        home: score.home ?? null,
-        away: score.away ?? null,
-        score_period: score.score_period || null,
-      },
-      teams: {
-        home: { name: (info.teams && info.teams.home && info.teams.home.name) || '', logo: (info.teams && info.teams.home && info.teams.home.logo) || null },
-        away: { name: (info.teams && info.teams.away && info.teams.away.name) || '', logo: (info.teams && info.teams.away && info.teams.away.logo) || null },
-      },
-    },
-    events,
-    goals,
-  };
+  const finished = info.livematch === 'Завершён';
+  const ttl = finished ? CACHE_TTL.finished : CACHE_TTL.live;
 
-  cacheSet(key, result, CACHE_TTL.match);
+  return {
+    result: {
+      gameInfo: {
+        division_name: info.division_name || null,
+        division_id: info.division_id || null,
+        date: info.date || null,
+        score_period: score.score_period || null,
+        livematch: info.livematch || null,
+        sport: info.sport || null,
+        score: {
+          home: score.home ?? null,
+          away: score.away ?? null,
+          score_period: score.score_period || null,
+        },
+        teams: {
+          home: { name: (info.teams && info.teams.home && info.teams.home.name) || '', logo: (info.teams && info.teams.home && info.teams.home.logo) || null },
+          away: { name: (info.teams && info.teams.away && info.teams.away.name) || '', logo: (info.teams && info.teams.away && info.teams.away.logo) || null },
+        },
+      },
+      events,
+      goals,
+    },
+    ttl,
+  };
+}
+
+async function getMatchInfo(matchId) {
+  const key = `match:${matchId}`;
+  const fresh = cacheGet(key);
+  if (fresh) return fresh;
+
+  const url = `${MATCH_INFO}?endpoint=match/info&match_id=${matchId}&site=b&lang=ru&team_lang=en`;
+  let json;
+  try {
+    json = await outboundFetch(url);
+  } catch (err) {
+    const stale = cacheGet(key, { allowStale: true });
+    if (stale) return stale;
+    throw new Error(`матч недоступен: ${err.message}`);
+  }
+  if (!json || !json.is_success || !json.data) return null;
+
+  const { result, ttl } = normalizeMatch(json.data);
+  cacheSet(key, result, ttl);
   return result;
 }
 
@@ -246,15 +319,36 @@ async function route(req, res) {
       const key = url.searchParams.get('division');
       const keys = key && DIVISIONS[key] ? [key] : Object.keys(DIVISIONS);
 
-      Promise.all(keys.map((k) => getDivisionMatches(k, date)))
-        .then((results) => {
-          const response = {};
-          keys.forEach((k, idx) => {
-            response[k] = results[idx];
-          });
-          sendJson(res, 200, response);
-        })
-        .catch((err) => sendJson(res, 502, { error: err.message }));
+      try {
+        const response = {};
+        const snapshotDivisions = [];
+        let snapshotAt = null;
+        // честно — по одному дивизиону, без штурма
+        for (const k of keys) {
+          try {
+            const { matches, snapshot, at } = await getDivisionMatches(k, date);
+            response[k] = matches;
+            if (snapshot) {
+              snapshotDivisions.push(k);
+              if (at) snapshotAt = at;
+            }
+          } catch (err) {
+            // дивизион недоступен и нет снимка — пропускаем, фронт покажет пустое состояние
+            response[k] = [];
+          }
+        }
+        if (snapshotDivisions.length) {
+          response._meta = {
+            snapshot: true,
+            date: /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : null,
+            divisions: snapshotDivisions,
+            at: snapshotAt || null,
+          };
+        }
+        sendJson(res, 200, response);
+      } catch (err) {
+        sendJson(res, 502, { error: err.message });
+      }
       return;
     }
 
@@ -264,9 +358,12 @@ async function route(req, res) {
         sendJson(res, 400, { error: 'bad match id' });
         return;
       }
-      getMatchInfo(id)
-        .then((data) => sendJson(res, 200, data || null))
-        .catch((err) => sendJson(res, 502, { error: err.message }));
+      try {
+        const data = await getMatchInfo(id);
+        sendJson(res, 200, data || null);
+      } catch (err) {
+        sendJson(res, 502, { error: err.message });
+      }
       return;
     }
 

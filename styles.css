@@ -559,6 +559,22 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
   min-width: 0;
 }
 
+.goals-half {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.goals-half-sep {
+  width: 2px;
+  align-self: stretch;
+  min-height: 22px;
+  border-radius: 2px;
+  background: var(--line);
+  margin: 2px 4px;
+  flex: none;
+}
+
 .goal-chip {
   display: inline-flex;
   align-items: center;

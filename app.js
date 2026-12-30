@@ -1140,7 +1140,7 @@ function renderMatches() {
           <div class="goals-list">
             <span class="goals-list-label">${m.goals.length} ${plural(m.goals.length, 'гол', 'гола', 'голов')}</span>
             <div class="goals-chips">
-              ${m.goals.map((g) => goalChip(g, m)).join('')}
+              ${goalsChipsHtml(m)}
             </div>
           </div>`;
       } else {
@@ -1153,6 +1153,46 @@ function renderMatches() {
     card.innerHTML = `${head}${body}${goalsBlock}`;
     els.matches.appendChild(card);
   }
+}
+
+/* Граница голов первого тайма: сколько первых чипов — это 1-й тайм.
+   Основа — счёт таймов (periodScore: "1-1 2-0"), запасной путь — события. */
+function firstHalfBoundary(m) {
+  const goals = m.goals || [];
+  if (goals.length < 2) return 0;
+  const tokens = String(m.periodScore || '').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length >= 2) {
+    const parts = tokens[0].split('-').map(Number);
+    if (parts.length === 2 && !isNaN(parts[0]) && !isNaN(parts[1])) {
+      const boundary = parts[0] + parts[1];
+      if (boundary > 0 && boundary < goals.length) {
+        const g = goals[boundary - 1];
+        if (!g || !g.score || g.score === tokens[0]) return boundary;
+      }
+    }
+  }
+  if (Array.isArray(m.events) && m.events.length) {
+    let count = 0;
+    for (const e of m.events) {
+      if (!e) continue;
+      if (e.event_id === 13) { count += 1; continue; }
+      const name = String(e.e_name || (e.params && e.params.name) || '');
+      if (/конец тайма 1|начало тайма 2/i.test(name)) {
+        if (count > 0 && count < goals.length) return count;
+      }
+    }
+  }
+  return 0;
+}
+
+function goalsChipsHtml(m) {
+  const goals = m.goals || [];
+  if (!goals.length) return '';
+  const boundary = firstHalfBoundary(m);
+  if (!boundary) return goals.map((g) => goalChip(g, m)).join('');
+  const first = goals.slice(0, boundary).map((g) => goalChip(g, m)).join('');
+  const second = goals.slice(boundary).map((g) => goalChip(g, m)).join('');
+  return `<span class="goals-half">${first}</span><span class="goals-half-sep" role="separator" aria-label="2-й тайм" title="2-й тайм"></span><span class="goals-half">${second}</span>`;
 }
 
 function goalChip(g, m) {

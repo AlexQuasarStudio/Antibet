@@ -58,6 +58,8 @@ const state = {
   filterTeam: 'all',
   sortFresh: true, // true = сначала свежие
   dateCache: new Map(), // date -> { divisions: Map, snapshot: object|null } — уже загруженные дни
+  historyMatches: [], // компактная история завершённых матчей (data/history.json) для статистики команд
+  historyLoaded: false,
 };
 
 /* ---------- DOM ---------- */
@@ -74,6 +76,7 @@ const els = {
   tabs: $('#tabs'),
   statusLine: $('#status-line'),
   matches: $('#matches'),
+  featureTables: $('#feature-tables'),
   viewTabs: document.querySelectorAll('.view-tab'),
   viewMatches: $('#matches'),
   viewReport: $('#report-view'),
@@ -664,6 +667,203 @@ function teamStats(teamName, matches) {
   return st;
 }
 
+/* ---------- Форма команды и прогноз по карточке матча ---------- */
+
+function teamFormSummary(teamName, matches) {
+  let n = 0, gf = 0, ga = 0, total = 0, over55 = 0, over45 = 0, btts = 0;
+  let h1Games = 0, u45h1 = 0, h2Games = 0, o25h2 = 0, o25h1 = 0;
+  let wins = 0, draws = 0, losses = 0, firsts = 0, firstWins = 0, cs = 0, fts = 0;
+  for (const m of matches) {
+    if (m.status !== 'finished') continue;
+    if (m.home !== teamName && m.away !== teamName) continue;
+    if (m.homeScore == null || m.awayScore == null) continue;
+    const isHome = m.home === teamName;
+    const my = isHome ? m.homeScore : m.awayScore;
+    const op = isHome ? m.awayScore : m.homeScore;
+    n += 1;
+    gf += my; ga += op;
+    const t = m.homeScore + m.awayScore;
+    total += t;
+    if (t > 5.5) over55 += 1;
+    if (t > 4.5) over45 += 1;
+    if (m.homeScore > 0 && m.awayScore > 0) btts += 1;
+    const p = periodSplits(m);
+    if (p[0] && p[1]) {
+      const h1 = p[0][0] + p[0][1];
+      const h2 = p[1][0] + p[1][1];
+      h1Games += 1; if (h1 <= 4) u45h1 += 1;
+      if (h1 > 2.5) o25h1 += 1;
+      h2Games += 1; if (h2 > 2.5) o25h2 += 1;
+    }
+    if (my > op) wins += 1; else if (my === op) draws += 1; else losses += 1;
+    if (op === 0) cs += 1;
+    if (my === 0) fts += 1;
+    const fg = firstGoal(m);
+    if (fg && fg.team === teamName) { firsts += 1; if (my > op) firstWins += 1; }
+  }
+  return {
+    n,
+    avgFor: n ? gf / n : 0,
+    avgAgainst: n ? ga / n : 0,
+    avgTotal: n ? total / n : 0,
+    over55: n ? Math.round((over55 / n) * 100) : 0,
+    over45: n ? Math.round((over45 / n) * 100) : 0,
+    btts: n ? Math.round((btts / n) * 100) : 0,
+    under45h1: h1Games ? Math.round((u45h1 / h1Games) * 100) : 0,
+    over25h2: h2Games ? Math.round((o25h2 / h2Games) * 100) : 0,
+    over25h1: h1Games ? Math.round((o25h1 / h1Games) * 100) : 0,
+    winRate: n ? Math.round((wins / n) * 100) : 0,
+    draws, losses,
+    firsts,
+    firstRate: n ? Math.round((firsts / n) * 100) : 0,
+    firstWinRate: firsts ? Math.round((firstWins / firsts) * 100) : 0,
+    cs: n ? Math.round((cs / n) * 100) : 0,
+    fts: n ? Math.round((fts / n) * 100) : 0,
+  };
+}
+
+function buildTeamForms(teams, matches) {
+  const map = new Map();
+  for (const t of teams) map.set(t, teamFormSummary(t, matches));
+  return map;
+}
+
+function analyzeMatchForBetting(m, allMatches) {
+  const model = goalsModel(m.home, m.away, allMatches);
+  const pUnder45h1 = poissonCdf(4, model.lambda1);
+  const pOver45 = poissonOver(4.5, model.lambdaTotal);
+  const pOver55 = poissonOver(5.5, model.lambdaTotal);
+  const pOver25h1 = poissonOver(2.5, model.lambda1);
+  const pOver25h2 = poissonOver(2.5, model.lambda2);
+  const pBtts = (1 - poissonPmf(0, model.lambdaHome)) * (1 - poissonPmf(0, model.lambdaAway));
+  const candidates = [
+    { key: 'h1u45', label: '1Т ≤ 4', prob: pUnder45h1, strong: pUnder45h1 >= 0.93, tone: 'calm' },
+    { key: 'o45', label: 'ТБ 4.5', prob: pOver45, strong: pOver45 >= 0.78, tone: 'hot' },
+    { key: 'o55', label: 'ТБ 5.5', prob: pOver55, strong: pOver55 >= 0.58, tone: 'hot' },
+    { key: 'btts', label: 'Обе забьют', prob: pBtts, strong: pBtts >= 0.95, tone: 'accent' },
+    { key: 'h2o25', label: '2Т ТБ 2.5', prob: pOver25h2, strong: pOver25h2 >= 0.66, tone: 'hot' },
+    { key: 'h1o25', label: '1Т ТБ 2.5', prob: pOver25h1, strong: pOver25h1 >= 0.63, tone: 'hot' },
+  ];
+  const tags = candidates.filter((t) => t.strong).sort((a, b) => b.prob - a.prob).slice(0, 4);
+  return {
+    model, pUnder45h1, pOver45, pOver55, pOver25h1, pOver25h2, pBtts, tags,
+  };
+}
+
+function formText(f) {
+  if (!f || !f.n) return 'нет истории';
+  return `ср. ${f.avgTotal.toFixed(1)} · забито ${f.avgFor.toFixed(1)} · ТБ5.5 ${f.over55}% · 1Т≤4 ${f.under45h1}%`;
+}
+
+function teamCompareHtml(m, hf, af) {
+  const has = (f) => f && f.n > 0;
+  const val = (f, v, suffix = '') => (has(f) ? `${v}${suffix}` : '—');
+  const row = (label, a, b) => `<div class="tc-row"><span>${label}</span><b>${a}</b><b>${b}</b></div>`;
+  return `
+    <div class="team-compare">
+      <div class="tc-title"><span>Следующий матч · результативность команд</span><span class="tc-note">по загруженной истории</span></div>
+      <div class="tc-row tc-names"><span>Показатель</span><b>${escapeHtml(m.home)}</b><b>${escapeHtml(m.away)}</b></div>
+      ${row('Матчей', val(hf, hf ? hf.n : '—'), val(af, af ? af.n : '—'))}
+      ${row('Голы за / против', has(hf) ? `${hf.avgFor.toFixed(1)} / ${hf.avgAgainst.toFixed(1)}` : '—', has(af) ? `${af.avgFor.toFixed(1)} / ${af.avgAgainst.toFixed(1)}` : '—')}
+      ${row('Тотал в среднем', val(hf, hf ? hf.avgTotal.toFixed(1) : '—'), val(af, af ? af.avgTotal.toFixed(1) : '—'))}
+      ${row('ТБ 5.5', val(hf, hf ? hf.over55 : 0, '%'), val(af, af ? af.over55 : 0, '%'))}
+      ${row('Обе забьют', val(hf, hf ? hf.btts : 0, '%'), val(af, af ? af.btts : 0, '%'))}
+      ${row('1-й тайм ≤ 4', val(hf, hf ? hf.under45h1 : 0, '%'), val(af, af ? af.under45h1 : 0, '%'))}
+      ${row('2-й тайм ТБ 2.5', val(hf, hf ? hf.over25h2 : 0, '%'), val(af, af ? af.over25h2 : 0, '%'))}
+      ${row('Победы', val(hf, hf ? hf.winRate : 0, '%'), val(af, af ? af.winRate : 0, '%'))}
+      ${row('Первый гол / победа', has(hf) ? `${hf.firstRate}% / ${hf.firstWinRate}%` : '—', has(af) ? `${af.firstRate}% / ${af.firstWinRate}%` : '—')}
+    </div>`;
+}
+
+function matchForecastHtml(m, analysis, forms, isNext) {
+  const model = analysis.model;
+  const hf = forms.get(m.home);
+  const af = forms.get(m.away);
+  const tags = analysis.tags.length
+    ? `<div class="match-tags">${analysis.tags.map((t) => `<span class="match-tag ${t.tone}" title="Оценочная вероятность по модели: ${Math.round(t.prob * 100)}%">${escapeHtml(t.label)} <b>${Math.round(t.prob * 100)}%</b></span>`).join('')}</div>`
+    : '';
+  const formBlock = `
+    <div class="match-team-forms">
+      <div class="team-form-box home"><span class="tf-title" title="${escapeAttr(m.home)}">${escapeHtml(m.home)}</span><span class="tf-text">${escapeHtml(formText(hf))}</span></div>
+      <div class="team-form-box away"><span class="tf-title" title="${escapeAttr(m.away)}">${escapeHtml(m.away)}</span><span class="tf-text">${escapeHtml(formText(af))}</span></div>
+    </div>`;
+  const forecast = `
+    <div class="match-forecast">
+      <div class="forecast-grid">
+        <div class="forecast-cell"><span>Ожидаемый тотал</span><b>${model.lambdaTotal.toFixed(1)}</b></div>
+        <div class="forecast-cell"><span>1-й тайм</span><b>${model.lambda1.toFixed(1)}</b></div>
+        <div class="forecast-cell"><span>2-й тайм</span><b>${model.lambda2.toFixed(1)}</b></div>
+        <div class="forecast-cell forecast-outcomes-cell"><span>Исход</span><div class="forecast-outcomes"><b>П1 ${Math.round(model.pHome * 100)}%</b><b>X ${Math.round(model.pDraw * 100)}%</b><b>П2 ${Math.round(model.pAway * 100)}%</b></div></div>
+      </div>
+      ${tags}
+      ${formBlock}
+    </div>`;
+  return forecast + (isNext ? teamCompareHtml(m, hf, af) : '');
+}
+
+function renderFeatureTables(matches, analyses) {
+  if (!els.featureTables) return;
+  const upcoming = matches.filter((m) => m.status !== 'finished' && analyses.has(m.id));
+  if (!upcoming.length) {
+    els.featureTables.hidden = true;
+    els.featureTables.innerHTML = '';
+    return;
+  }
+  const panels = [
+    { key: 'h1u45', title: '1-й тайм ≤ 4 голов', sub: 'ТМ 4.5 в 1-м тайме', metric: (r) => r.a.pUnder45h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола за 1Т`, min: 0.8, tone: 'calm' },
+    { key: 'o45', title: 'ТБ 4.5 в матче', sub: 'базовый овер', metric: (r) => r.a.pOver45, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, min: 0.7, tone: 'hot' },
+    { key: 'o55', title: 'ТБ 5.5 в матче', sub: 'высокая результативность', metric: (r) => r.a.pOver55, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, min: 0.5, tone: 'hot' },
+    { key: 'btts', title: 'Обе забьют', sub: 'BTTS', metric: (r) => r.a.pBtts, note: (r) => `≈ ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, min: 0.8, tone: 'accent' },
+    { key: 'h2o25', title: '2-й тайм ТБ 2.5', sub: 'голы во втором тайме', metric: (r) => r.a.pOver25h2, note: (r) => `≈ ${r.a.model.lambda2.toFixed(1)} гола за 2Т`, min: 0.55, tone: 'hot' },
+  ];
+  const rowsFor = (panel) => upcoming.map((m) => ({ m, a: analyses.get(m.id) }))
+    .filter((r) => panel.metric(r) >= panel.min)
+    .sort((x, y) => panel.metric(y) - panel.metric(x))
+    .slice(0, 4);
+  const cards = panels.map((panel) => {
+    const rows = rowsFor(panel);
+    if (!rows.length) return '';
+    return `
+      <div class="feature-card tone-${panel.tone}">
+        <div class="feature-card-head"><h3>${panel.title}</h3><span>${panel.sub}</span></div>
+        <table class="feature-table">
+          <thead><tr><th>Матч</th><th>Прогноз</th><th>P</th><th title="Оценочный коэффициент модели с маржой 8%, не реальная линия">Кэф*</th></tr></thead>
+          <tbody>
+            ${rows.map((r) => {
+              const p = panel.metric(r);
+              return `<tr data-match-id="${r.m.id}">
+                <td class="ft-match"><span class="ft-time">${escapeHtml(r.m.timeText || '—')}</span><span class="ft-teams" title="${escapeAttr(`${r.m.home} — ${r.m.away}`)}">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
+                <td class="ft-note">${escapeHtml(panel.note(r))}</td>
+                <td class="ft-prob">${Math.round(p * 100)}%</td>
+                <td class="ft-odds">${oddsFromProb(p).toFixed(2)}</td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>`;
+  }).filter(Boolean);
+  if (!cards.length) {
+    els.featureTables.hidden = true;
+    els.featureTables.innerHTML = '';
+    return;
+  }
+  els.featureTables.innerHTML = `
+    <div class="feature-tables-head">
+      <h2>Подборки по особенностям</h2>
+      <span class="feature-tables-note">оценка модели · не реальные коэффициенты</span>
+    </div>
+    <div class="feature-grid">${cards.join('')}</div>`;
+  els.featureTables.hidden = state.view !== 'matches';
+}
+
+function scrollToMatchCard(matchId) {
+  const card = els.matches && els.matches.querySelector(`.match[data-match-id="${Number(matchId)}"]`);
+  if (!card) return;
+  card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  card.classList.add('flash');
+  setTimeout(() => card.classList.remove('flash'), 1200);
+}
+
 /* ---------- Рекомендация ---------- */
 
 function findNextMatch(matches) {
@@ -747,7 +947,7 @@ function computeDivisionMatches() {
   return entry ? entry.matches : [];
 }
 
-// Все матчи активного дивизиона по всем кэшированным датам (включая текущую)
+// Все матчи активного дивизиона: текущий день + кэшированные даты + компактная история
 function computeCachedDivisionMatches() {
   const today = computeDivisionMatches();
   const key = state.activeDivision;
@@ -760,7 +960,43 @@ function computeCachedDivisionMatches() {
       if (!seen.has(m.id)) { seen.add(m.id); past.push(m); }
     }
   }
+  for (const hm of (state.historyMatches || [])) {
+    if (!hm || hm.division !== key || seen.has(hm.id)) continue;
+    seen.add(hm.id);
+    past.push(hm);
+  }
   return [...today, ...past];
+}
+
+async function loadHistoryData() {
+  if (state.historyLoaded) return;
+  try {
+    const res = await fetch('data/history.json', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const list = Array.isArray(data) ? data : (data && Array.isArray(data.matches) ? data.matches : []);
+    const clean = list.filter((m) => m && m.status === 'finished' && m.homeScore != null && m.awayScore != null);
+    if (!clean.length) return;
+    state.historyMatches = clean.map((m) => ({
+      id: m.id,
+      division: m.division,
+      home: m.home,
+      away: m.away,
+      homeScore: m.homeScore,
+      awayScore: m.awayScore,
+      periodScore: m.periodScore || null,
+      status: 'finished',
+      loaded: true,
+      goals: Array.isArray(m.goals) ? m.goals : [],
+      events: Array.isArray(m.events) ? m.events : [],
+      timeText: m.timeText || null,
+      logos: m.logos || { home: null, away: null },
+    }));
+    state.historyLoaded = true;
+    renderMatches();
+    renderSummary();
+    if (state.view === 'report') renderReport();
+  } catch { /* истории нет — работаем на текущих данных */ }
 }
 
 function renderReport() {
@@ -1281,10 +1517,12 @@ function setView(view) {
     els.viewMatches.hidden = false;
     els.viewReport.hidden = true;
     document.querySelector('.tabs').style.display = '';
+    if (els.featureTables) els.featureTables.hidden = !els.featureTables.innerHTML.trim();
   } else {
     els.viewMatches.hidden = true;
     els.viewReport.hidden = false;
     document.querySelector('.tabs').style.display = '';
+    if (els.featureTables) els.featureTables.hidden = true;
   }
   if (view === 'report') renderReport();
 }
@@ -1396,8 +1634,21 @@ function renderMatches() {
         </svg>
         <p>Нет матчей за выбранный день в этом дивизионе</p>
       </div>`;
+    if (els.featureTables) { els.featureTables.hidden = true; els.featureTables.innerHTML = ''; }
     return;
   }
+
+  const allMatches = computeCachedDivisionMatches();
+  const nextMatch = findNextMatch(matches);
+  const teamNames = new Set();
+  for (const m of matches) { if (m.home) teamNames.add(m.home); if (m.away) teamNames.add(m.away); }
+  const forms = buildTeamForms(teamNames, allMatches);
+  const analyses = new Map();
+  for (const m of matches) {
+    if (m.status === 'finished' || !m.home || !m.away) continue;
+    analyses.set(m.id, analyzeMatchForBetting(m, allMatches));
+  }
+  renderFeatureTables(matches, analyses);
 
   if (!filtered.length) {
     els.matches.innerHTML = `
@@ -1414,6 +1665,10 @@ function renderMatches() {
   els.matches.innerHTML = '';
   for (const m of filtered) {
     const card = document.createElement('article');
+    const isUpcoming = m.status !== 'finished';
+    const analysis = analyses.get(m.id) || null;
+    const isNext = isUpcoming && nextMatch && m.id === nextMatch.id;
+    const isGood = !!(analysis && analysis.tags.length);
 
     // --- исход: кто победитель, первый голящий ---
     let homeWin = false, awayWin = false, firstGoalWin = false;
@@ -1425,16 +1680,23 @@ function renderMatches() {
       firstGoalWin = !!(g && winnerTeam && g.team === winnerTeam);
     }
 
+    card.dataset.matchId = m.id;
     card.className = 'match'
       + (m.status === 'live' ? ' live' : '')
       + (m.loaded ? '' : ' is-loading')
       + (homeWin ? ' home-win' : awayWin ? ' away-win' : '')
-      + (firstGoalWin ? ' first-goal-winner' : '');
+      + (firstGoalWin ? ' first-goal-winner' : '')
+      + (isGood ? ' good-match' : '')
+      + (isNext ? ' next-match' : '');
 
     // --- статусный бейдж ---
     const statusBadge = m.status === 'live' ? '<span class="match-status live">Live</span>'
       : m.status === 'finished' ? '<span class="match-status finished">Завершён</span>'
         : '<span class="match-status scheduled">Предстоит</span>';
+
+    const nextBadge = isNext
+      ? `<span class="next-match-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z" stroke-linejoin="round"/></svg>Следующий матч</span>`
+      : '';
 
     // --- бейдж «победитель забил первым голом» ---
     const firstGoalBadge = firstGoalWin
@@ -1449,6 +1711,7 @@ function renderMatches() {
       <div class="match-head">
         <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>
         ${statusBadge}
+        ${nextBadge}
         ${firstGoalBadge}
         ${periodLine}
       </div>`;
@@ -1483,7 +1746,15 @@ function renderMatches() {
       goalsBlock = `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
     }
 
-    card.innerHTML = `${head}${body}${goalsBlock}`;
+    const forecastBlock = isUpcoming && analysis ? matchForecastHtml(m, analysis, forms, isNext) : '';
+    if (m.status === 'finished') {
+      card.innerHTML = `${head}${body}${goalsBlock}`;
+    } else if (m.status === 'live') {
+      card.innerHTML = `${head}${body}${forecastBlock}${goalsBlock}`;
+    } else {
+      const pending = m.loaded ? '' : `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
+      card.innerHTML = `${head}${body}${forecastBlock}${pending}`;
+    }
     els.matches.appendChild(card);
   }
 }
@@ -1942,8 +2213,15 @@ function init() {
   bindFilters();
   bindTeamClicks();
   bindSnapshotPanel();
+  if (els.featureTables) {
+    els.featureTables.addEventListener('click', (ev) => {
+      const row = ev.target && ev.target.closest ? ev.target.closest('tr[data-match-id]') : null;
+      if (row) scrollToMatchCard(row.dataset.matchId);
+    });
+  }
   startAutoRefresh();
   loadAll();
+  loadHistoryData();
   window.addEventListener('beforeunload', flushCacheSave);
 }
 

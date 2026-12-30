@@ -14,7 +14,6 @@ const CONFIG = {
     { key: 'e', name: 'Дивизион E', short: 'E' },
   ],
   pollMs: 60_000,
-  loaderDelayMs: 1_200,
   timezone: 'Europe/Moscow',
 };
 
@@ -49,6 +48,7 @@ const state = {
   loading: false,
   listLoaded: false,
   lastUpdate: null,
+  lastSuccessAt: null, // ms — время последнего успешного обновления
   timer: null,
   loadGeneration: 0, // инкрементируется при смене даты — старый цикл прекращается
   snapshot: null, // { date, divisions, at } — замороженный снимок, явно помеченный
@@ -95,7 +95,117 @@ const els = {
   snapshotDate: $('#snapshot-date'),
   snapshotBuild: $('#snapshot-build'),
   snapshotFeedback: $('#snapshot-feedback'),
+  updateLine: $('#update-line'),
+  updateLineText: $('#update-line-text'),
+  updateLineWarn: $('#update-line-warn'),
 };
+
+/* ---------- Локальный кэш (переживает перезагрузку страницы) ----------
+   Загруженные матчи (счёт, голы, события) храним в localStorage по дате.
+   При перезагрузке показываем их мгновенно и повторно НЕ загружаем. */
+
+const CACHE_PREFIX = 'antibet_cache_v1:';
+
+function cacheKeyFor(date) {
+  return CACHE_PREFIX + date;
+}
+
+function saveCacheNow() {
+  try {
+    if (!state.divisions || !state.divisions.size) return;
+    const matches = {};
+    for (const [key, entry] of state.divisions) matches[key] = entry.matches;
+    const payload = {
+      savedAt: Date.now(),
+      snapshot: state.snapshot || null,
+      lastSuccessAt: state.lastSuccessAt || null,
+      matches,
+    };
+    const json = JSON.stringify(payload);
+    try {
+      localStorage.setItem(cacheKeyFor(state.date), json);
+    } catch {
+      // квота — удаляем кэши других дат и пробуем снова
+      const others = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(CACHE_PREFIX) && k !== cacheKeyFor(state.date)) others.push(k);
+      }
+      for (const k of others) localStorage.removeItem(k);
+      localStorage.setItem(cacheKeyFor(state.date), json);
+    }
+  } catch { /* приватный режим / нет места — не страшно */ }
+}
+
+let saveCacheTimer = null;
+function scheduleSaveCache() {
+  if (saveCacheTimer) return;
+  saveCacheTimer = setTimeout(() => { saveCacheTimer = null; saveCacheNow(); }, 500);
+}
+
+function flushCacheSave() {
+  if (saveCacheTimer) { clearTimeout(saveCacheTimer); saveCacheTimer = null; }
+  saveCacheNow();
+}
+
+function hydrateFromCache() {
+  try {
+    const raw = localStorage.getItem(cacheKeyFor(state.date));
+    if (!raw) return false;
+    const data = JSON.parse(raw);
+    if (!data || !data.matches || typeof data.matches !== 'object') return false;
+    const map = new Map();
+    let any = false;
+    for (const div of CONFIG.divisions) {
+      const arr = Array.isArray(data.matches[div.key]) ? data.matches[div.key] : [];
+      if (arr.length) any = true;
+      map.set(div.key, { division: div, matches: arr });
+    }
+    if (!any) return false;
+    state.divisions = map;
+    state.snapshot = data.snapshot || null;
+    state.lastSuccessAt = typeof data.lastSuccessAt === 'number' ? data.lastSuccessAt : (data.savedAt || null);
+    state.listLoaded = true;
+    return true;
+  } catch { return false; }
+}
+
+/* ---------- Метка последнего успешного обновления ---------- */
+
+const STALE_AFTER_MS = 30 * 60 * 1000;
+
+function parseMoscowStamp(stamp) {
+  // "30.12.2026, 11:50:16 Europe/Moscow"
+  const m = String(stamp || '').match(/(\d{2})\.(\d{2})\.(\d{4})[,\s]+(\d{2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  const [, dd, mm, yyyy, hh, mi, ss] = m;
+  // Москва — UTC+3 круглый год
+  const t = Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd), Number(hh) - 3, Number(mi), Number(ss || 0));
+  return Number.isFinite(t) ? t : null;
+}
+
+function renderUpdateLine() {
+  if (!els.updateLine || !els.updateLineText) return;
+  const snapTs = state.snapshot && state.snapshot.at ? parseMoscowStamp(state.snapshot.at) : null;
+  const ts = snapTs || state.lastSuccessAt || null;
+  const warn = els.updateLineWarn;
+  if (!ts) {
+    els.updateLine.classList.remove('stale');
+    els.updateLineText.textContent = 'Последнее успешное обновление: —';
+    if (warn) warn.hidden = true;
+    return;
+  }
+  const p = moscowParts(new Date(ts));
+  const time = `${p.hour}:${p.minute}:${p.second}`;
+  const date = `${p.day}.${p.month}.${p.year}`;
+  els.updateLineText.textContent = `Последнее успешное обновление: ${time} МСК (${date})`;
+  const stale = Date.now() - ts > STALE_AFTER_MS;
+  els.updateLine.classList.toggle('stale', stale);
+  if (warn) {
+    warn.hidden = !stale;
+    if (stale) warn.textContent = 'Снимок старше 30 минут — данные могли устареть';
+  }
+}
 
 /* ---------- Сетевые функции ----------
    Локальный прокси (/api/*) → полный live-режим.
@@ -500,6 +610,7 @@ function renderReport() {
     const draws = st.draws ?? 0;
     const card = document.createElement('div');
     card.className = 'team-card';
+    card.dataset.team = st.team;
     card.innerHTML = `
       <div class="team-card-head">
         ${logo ? `<img class="team-logo" src="${escapeAttr(logo)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
@@ -566,7 +677,7 @@ function renderStandings(matches) {
   els.standingsBody.innerHTML = rows.map((r, i) => `
     <tr class="${i === 0 ? 'leader' : ''}">
       <td class="st-pos">${i === 0 ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3l2.6 5.4 5.9.8-4.3 4.1 1.1 5.9L12 16.3l-5.3 2.8 1.1-5.9-4.3-4.1 5.9-.8L12 3z" stroke-linejoin="round"/></svg>' : i + 1}</td>
-      <td class="st-team">${escapeHtml(r.team)}</td>
+      <td class="st-team"><button type="button" class="team-link" data-team="${escapeAttr(r.team)}">${escapeHtml(r.team)}</button></td>
       <td>${r.played}</td>
       <td>${r.wins}</td>
       <td>${r.draws}</td>
@@ -578,6 +689,47 @@ function renderStandings(matches) {
     </tr>
   `).join('');
   document.querySelectorAll('#standings-table .st-pos svg').forEach((el) => {});
+}
+
+function applyTeamFilter(team) {
+  if (!team) return;
+  state.filterTeam = state.filterTeam === team ? 'all' : team;
+  if (els.teamFilter) {
+    // если опции ещё нет — добавим, чтобы select отражал состояние
+    if (state.filterTeam !== 'all' && ![...els.teamFilter.options].some((o) => o.value === state.filterTeam)) {
+      const opt = document.createElement('option');
+      opt.value = state.filterTeam;
+      opt.textContent = state.filterTeam;
+      els.teamFilter.appendChild(opt);
+    }
+    els.teamFilter.value = state.filterTeam;
+  }
+  if (state.view !== 'matches') setView('matches');
+  renderMatches();
+}
+
+function bindTeamClicks() {
+  const handle = (ev) => {
+    const el = ev.target && ev.target.closest ? ev.target.closest('[data-team]') : null;
+    if (!el) return;
+    const team = el.dataset.team;
+    if (!team) return;
+    if (ev.type === 'keydown' && ev.key !== 'Enter' && ev.key !== ' ') return;
+    if (ev.type === 'keydown') ev.preventDefault();
+    applyTeamFilter(team);
+  };
+  els.matches.addEventListener('click', handle);
+  els.matches.addEventListener('keydown', handle);
+  if (els.standingsBody) {
+    els.standingsBody.addEventListener('click', handle);
+  }
+  if (els.reportTeams) {
+    els.reportTeams.addEventListener('click', (ev) => {
+      const card = ev.target && ev.target.closest ? ev.target.closest('.team-card[data-team]') : null;
+      if (!card) return;
+      applyTeamFilter(card.dataset.team);
+    });
+  }
 }
 
 function bindFilters() {
@@ -975,9 +1127,9 @@ function renderMatches() {
 
     const body = `
       <div class="match-body">
-        <div class="team home ${homeWin ? 'winner' : ''}">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></div>
+        <button type="button" class="team home ${homeWin ? 'winner' : ''}" data-team="${escapeAttr(m.home || '')}" title="Показать матчи команды ${escapeAttr(m.home || '')}">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></button>
         ${scoreHtml}
-        <div class="team away ${awayWin ? 'winner' : ''}">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></div>
+        <button type="button" class="team away ${awayWin ? 'winner' : ''}" data-team="${escapeAttr(m.away || '')}" title="Показать матчи команды ${escapeAttr(m.away || '')}">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></button>
       </div>`;
 
     // --- голы ---
@@ -1059,9 +1211,21 @@ async function ensureMatchLoaded(m, { force = false } = {}) {
   } finally {
     inFlight.delete(m.id);
   }
-  renderMatches();
-  renderSummary();
-  if (state.view === 'report') renderReport();
+  scheduleSaveCache();
+  scheduleRender();
+}
+
+let renderScheduled = false;
+function scheduleRender() {
+  if (renderScheduled) return;
+  renderScheduled = true;
+  setTimeout(() => {
+    renderScheduled = false;
+    renderMatches();
+    renderSummary();
+    if (state.view === 'report') renderReport();
+    renderUpdateLine();
+  }, 60);
 }
 
 /* ---------- Загрузка списка матчей ---------- */
@@ -1071,9 +1235,11 @@ async function loadList() {
   state.loading = true;
   renderStatus('Загружаю перечень матчей…', 'loading');
   els.refreshBtn.classList.add('spinning');
+  let listOk = false;
 
   try {
     const data = await fetchDivisions(state.date);
+    listOk = true;
     state.snapshot = data && data._meta && data._meta.snapshot ? data._meta : null;
     for (const div of CONFIG.divisions) {
       const list = Array.isArray(data[div.key]) ? data[div.key] : [];
@@ -1119,6 +1285,11 @@ async function loadList() {
   els.refreshBtn.classList.remove('spinning');
   state.loading = false;
   state.lastUpdate = new Date();
+  if (listOk) {
+    state.lastSuccessAt = Date.now();
+    scheduleSaveCache();
+  }
+  renderUpdateLine();
 }
 
 /* ---------- Фоновая загрузка деталей ----------
@@ -1131,7 +1302,7 @@ async function loadDetailsInBackground() {
   // в Pages-режиме снимок заморожен — фоновое обновление бессмысленно и честно
   if (pagesMode) {
     const total = collectAllMatches().length;
-    renderStatus(`Снимок за ${state.snapshot.date} (${state.snapshot.at || '—'}) · обновление раз в час · детали ${total}/${total}`, '');
+    renderStatus(`Снимок за ${state.snapshot.date} (${state.snapshot.at || '—'}) · обновление раз в 30 минут · детали ${total}/${total}`, '');
     return;
   }
   const all = collectAllMatches().filter((m) => !m.loaded || m.status === 'live');
@@ -1152,18 +1323,23 @@ async function loadDetailsInBackground() {
   });
 
   const total = order.length;
+  if (!total) return;
   let done = 0;
-  for (const m of order) {
-    if (state.loadGeneration !== gen) return;
-    await ensureMatchLoaded(m, { force: m.status === 'live' });
-    if (state.loadGeneration !== gen) return;
-    done += 1;
-    renderStatus(`Загружаю свежие данные… ${done}/${total}`, 'loading');
-    if (m.loaded) {
-      // небольшое паузирование между запросами — как у живого человека
-      await new Promise((r) => setTimeout(r, CONFIG.loaderDelayMs));
+  let next = 0;
+  const CONCURRENCY = 4;
+  async function worker() {
+    while (next < order.length) {
+      if (state.loadGeneration !== gen) return;
+      const m = order[next];
+      next += 1;
+      await ensureMatchLoaded(m, { force: m.status === 'live' });
+      if (state.loadGeneration !== gen) return;
+      done += 1;
+      renderStatus(`Загружаю свежие данные… ${done}/${total}`, 'loading');
     }
   }
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, () => worker()));
+  if (state.loadGeneration === gen) scheduleSaveCache();
 }
 
 async function loadAll() {
@@ -1177,7 +1353,7 @@ async function loadAll() {
   const snapAt = state.snapshot && state.snapshot.at ? state.snapshot.at : null;
   const isPages = state.snapshot && state.snapshot.pages;
   if (snapAt) {
-    const suffix = isPages ? ' · обновление раз в час' : ' · сервер недоступен — показаны замороженные данные';
+    const suffix = isPages ? ' · обновление раз в 30 минут' : ' · сервер недоступен — показаны замороженные данные';
     renderStatus(`Снимок за ${state.snapshot.date} (${snapAt})${suffix} · детали ${loaded}/${total}`, isPages ? '' : 'error');
   } else {
     renderStatus(`Обновлено ${timeNow()} · детали загружены ${loaded}/${total}`, '');
@@ -1293,10 +1469,14 @@ function bindSnapshotPanel() {
       if (!data || !data.ok) throw new Error(data && data.error ? data.error : 'сборка не удалась');
       setFeedback(`Снимок ${data.matchedCount} матчей собран: +${data.newCount} новых/изменённых, ${data.reusedCount} в кэше.`, 'ok');
       // переключаемся на собранную дату и загружаем данные (в фоне — ленивая загрузка длится)
+      flushCacheSave();
+      state.dateCache.delete(date);
+      try { localStorage.removeItem(cacheKeyFor(date)); } catch { /* ignore */ }
       els.datePicker.value = date;
       state.date = date;
       state.divisions = new Map();
       state.snapshot = null;
+      state.lastSuccessAt = null;
       state.listLoaded = false;
       loadAll();
     } catch (err) {
@@ -1308,21 +1488,33 @@ function bindSnapshotPanel() {
 }
 
 function init() {
-
   state.wallet = loadWallet();
   els.datePicker.value = state.date;
   els.datePicker.max = moscowDateInputValue();
 
   tickClock();
   setInterval(tickClock, 1000);
+  setInterval(renderUpdateLine, 30_000);
+
+  // мгновенное восстановление из localStorage — без обращения к сети
+  if (hydrateFromCache()) {
+    renderTabs();
+    renderMatches();
+    renderSummary();
+    refreshTeamOptions();
+    renderUpdateLine();
+    if (state.view === 'report') renderReport();
+  }
 
   els.datePicker.addEventListener('change', () => {
     const newDate = els.datePicker.value || state.date;
     if (newDate === state.date) return;
+    flushCacheSave(); // сохранить текущую дату в localStorage перед уходом
     // сохраняем текущую дату в кэш (включая загруженные матчи и снимок)
     state.dateCache.set(state.date, {
       divisions: state.divisions,
       snapshot: state.snapshot,
+      lastSuccessAt: state.lastSuccessAt,
     });
     state.date = newDate;
     state.loadGeneration++; // старый цикл прекращается
@@ -1332,6 +1524,7 @@ function init() {
       // instant-restore из кэша — без запросов к серверу
       state.divisions = cached.divisions;
       state.snapshot = cached.snapshot;
+      state.lastSuccessAt = cached.lastSuccessAt || null;
       state.listLoaded = true;
       state.loading = false;
       state.lastUpdate = new Date();
@@ -1339,6 +1532,22 @@ function init() {
       renderMatches();
       renderSummary();
       refreshTeamOptions();
+      renderUpdateLine();
+      if (state.view === 'report') renderReport();
+      renderStatus('Данные загружены из кэша. Live-матчи обновляются в фоне.', '');
+      loadDetailsInBackground();
+      return;
+    }
+
+    if (hydrateFromCache()) {
+      state.listLoaded = true;
+      state.loading = false;
+      state.lastUpdate = new Date();
+      renderTabs();
+      renderMatches();
+      renderSummary();
+      refreshTeamOptions();
+      renderUpdateLine();
       if (state.view === 'report') renderReport();
       renderStatus('Данные загружены из кэша. Live-матчи обновляются в фоне.', '');
       loadDetailsInBackground();
@@ -1347,6 +1556,7 @@ function init() {
 
     state.divisions = new Map();
     state.snapshot = null;
+    state.lastSuccessAt = null;
     state.listLoaded = false;
     loadAll();
   });
@@ -1357,9 +1567,11 @@ function init() {
 
   bindViews();
   bindFilters();
+  bindTeamClicks();
   bindSnapshotPanel();
   startAutoRefresh();
   loadAll();
+  window.addEventListener('beforeunload', flushCacheSave);
 }
 
 init();

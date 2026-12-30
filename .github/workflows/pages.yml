@@ -55,6 +55,7 @@ jobs:
           mkdir -p site/data
           cp index.html styles.css app.js favicon.svg site/
           cp data/snapshot-${{ steps.date.outputs.date }}.json site/data/
+          cp data/history.json site/data/ 2>/dev/null || true
           echo "Копия статики:" && ls -la site/
 
       - name: Upload Pages artifact

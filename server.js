@@ -34,9 +34,9 @@ const MATCH_INFO = 'https://bigsports.ru/matchvnew/assets/api/';
 const cache = new Map();
 // завершённые матчи не меняются — держим часами
 const CACHE_TTL = {
-  list: 90_000,
+  list: 15_000,
   finished: 6 * 60 * 60_000,
-  live: 30_000,
+  live: 8_000,
 };
 
 function cacheGet(key, { allowStale = false } = {}) {
@@ -362,7 +362,7 @@ async function route(req, res) {
             at: snapshotAt || null,
           };
         }
-        sendJson(res, 200, response, { maxAge: 45 });
+        sendJson(res, 200, response, { maxAge: 8 });
       } catch (err) {
         sendJson(res, 502, { error: err.message });
       }
@@ -379,7 +379,7 @@ async function route(req, res) {
         const data = await getMatchInfo(id);
         // завершённые матчи не меняются — кэшируем дольше; живые — коротко
         const finished = data && data.gameInfo && data.gameInfo.livematch === 'Завершён';
-        const maxAge = finished ? 3600 : 20;
+        const maxAge = finished ? 3600 : 8;
         sendJson(res, 200, data || null, { maxAge });
       } catch (err) {
         sendJson(res, 502, { error: err.message });

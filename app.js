@@ -13,7 +13,8 @@ const CONFIG = {
     { key: 'd', name: 'Дивизион D', short: 'D' },
     { key: 'e', name: 'Дивизион E', short: 'E' },
   ],
-  pollMs: 60_000,
+  pollMs: 10_000,            // быстрый тик live-обновления
+  listPollTicks: 2,          // полный перечень (и проверка старта новых матчей) — раз в 20 с
   timezone: 'Europe/Moscow',
 };
 
@@ -60,6 +61,9 @@ const state = {
   dateCache: new Map(), // date -> { divisions: Map, snapshot: object|null } — уже загруженные дни
   historyMatches: [], // компактная история завершённых матчей (data/history.json) для статистики команд
   historyLoaded: false,
+  detailsBusy: false, // идёт фоновая загрузка деталей — не перезапускать её автоопросом
+  pollTick: 0,
+  walletForm: null, // выбранный матч/рынок/сумма в кошельке — переживает автообновление
 };
 
 /* ---------- DOM ---------- */
@@ -218,7 +222,7 @@ function renderUpdateLine() {
 
 async function fetchDivisions(date) {
   try {
-    const res = await fetch(`/api/divisions?date=${encodeURIComponent(date)}`);
+    const res = await fetch(`/api/divisions?date=${encodeURIComponent(date)}`, { cache: 'no-store' });
     if (res.ok) return await res.json();
   } catch { /* локальный прокси недоступен — переходим к снимку */ }
   const snap = await fetch(`/data/snapshot-${date}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
@@ -239,7 +243,7 @@ async function fetchDivisions(date) {
 
 async function fetchMatchInfo(matchId) {
   try {
-    const res = await fetch(`/api/match/${matchId}`);
+    const res = await fetch(`/api/match/${matchId}`, { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       if (data) return data;
@@ -323,6 +327,22 @@ function evaluateBetOnMatch(bet, m) {
     if (out === 'draw') return m.homeScore === m.awayScore ? 'won' : 'lost';
     if (out === 'home') return m.homeScore > m.awayScore ? 'won' : 'lost';
     if (out === 'away') return m.awayScore > m.homeScore ? 'won' : 'lost';
+    return 'pending';
+  }
+  if (market === 'double_chance') {
+    if (bet.pick === '1X') return m.homeScore >= m.awayScore ? 'won' : 'lost';
+    if (bet.pick === '12') return m.homeScore !== m.awayScore ? 'won' : 'lost';
+    if (bet.pick === 'X2') return m.awayScore >= m.homeScore ? 'won' : 'lost';
+    return 'pending';
+  }
+  if (market === 'h1_1x2' || market === 'h2_1x2') {
+    const pers = periodSplits(m);
+    const p = pers[market === 'h1_1x2' ? 0 : 1];
+    if (!p) return 'pending';
+    const out = bet.pick || bet.outcome;
+    if (out === 'home') return p[0] > p[1] ? 'won' : 'lost';
+    if (out === 'away') return p[1] > p[0] ? 'won' : 'lost';
+    if (out === 'draw') return p[0] === p[1] ? 'won' : 'lost';
     return 'pending';
   }
   const overUnder = (value, line) => (bet.pick === 'over' ? value > line : value < line);
@@ -490,6 +510,19 @@ function estimateOdds(homeName, awayName, allMatches) {
   };
 }
 
+function poissonOutcomeProb(lh, la) {
+  let home = 0, draw = 0, away = 0;
+  for (let i = 0; i <= 9; i++) {
+    const pi = poissonPmf(i, lh);
+    for (let j = 0; j <= 9; j++) {
+      const pr = pi * poissonPmf(j, la);
+      if (i > j) home += pr; else if (i === j) draw += pr; else away += pr;
+    }
+  }
+  const sum = home + draw + away || 1;
+  return { home: home / sum, draw: draw / sum, away: away / sum };
+}
+
 function buildGoalMarkets(model, homeName, awayName) {
   const markets = [];
   markets.push({
@@ -499,6 +532,18 @@ function buildGoalMarkets(model, homeName, awayName) {
       { key: 'home', label: `П1 · ${homeName}`, prob: model.pHome, odds: oddsFromProb(model.pHome) },
       { key: 'draw', label: 'Ничья', prob: model.pDraw, odds: oddsFromProb(model.pDraw) },
       { key: 'away', label: `П2 · ${awayName}`, prob: model.pAway, odds: oddsFromProb(model.pAway) },
+    ],
+  });
+  const dc1 = model.pHome + model.pDraw;
+  const dc12 = model.pHome + model.pAway;
+  const dcX2 = model.pDraw + model.pAway;
+  markets.push({
+    key: 'double_chance',
+    title: 'Двойной шанс',
+    picks: [
+      { key: '1X', label: '1X', prob: dc1, odds: oddsFromProb(dc1) },
+      { key: '12', label: '12', prob: dc12, odds: oddsFromProb(dc12) },
+      { key: 'X2', label: 'X2', prob: dcX2, odds: oddsFromProb(dcX2) },
     ],
   });
   const totalLines = [
@@ -530,21 +575,38 @@ function buildGoalMarkets(model, homeName, awayName) {
       { key: 'no', label: 'Нет', prob: 1 - pBtts, odds: oddsFromProb(1 - pBtts) },
     ],
   });
+  const p1Share = model.p1Share ?? 0.5;
+  const halfOutcomes = [
+    { key: 'h1_1x2', title: 'Исход 1-го тайма', o: poissonOutcomeProb(model.lambdaHome * p1Share, model.lambdaAway * p1Share) },
+    { key: 'h2_1x2', title: 'Исход 2-го тайма', o: poissonOutcomeProb(model.lambdaHome * (1 - p1Share), model.lambdaAway * (1 - p1Share)) },
+  ];
+  for (const h of halfOutcomes) {
+    markets.push({
+      key: h.key,
+      title: h.title,
+      picks: [
+        { key: 'home', label: `П1 · ${homeName}`, prob: h.o.home, odds: oddsFromProb(h.o.home) },
+        { key: 'draw', label: 'Ничья', prob: h.o.draw, odds: oddsFromProb(h.o.draw) },
+        { key: 'away', label: `П2 · ${awayName}`, prob: h.o.away, odds: oddsFromProb(h.o.away) },
+      ],
+    });
+  }
   for (const side of [
     { key: 'team_home', name: homeName, lambda: model.lambdaHome, short: '1' },
     { key: 'team_away', name: awayName, lambda: model.lambdaAway, short: '2' },
   ]) {
-    const line = 2.5;
-    const pOver = poissonOver(line, side.lambda);
-    markets.push({
-      key: side.key,
-      line,
-      title: `Индивидуальный тотал: ${side.name}`,
-      picks: [
-        { key: 'over', label: `ИТБ${side.short} ${line}`, prob: pOver, odds: oddsFromProb(pOver) },
-        { key: 'under', label: `ИТМ${side.short} ${line}`, prob: 1 - pOver, odds: oddsFromProb(1 - pOver) },
-      ],
-    });
+    for (const line of [1.5, 2.5, 3.5]) {
+      const pOver = poissonOver(line, side.lambda);
+      markets.push({
+        key: side.key,
+        line,
+        title: `Индивидуальный тотал ${side.short === '1' ? 'хозяев' : 'гостей'}: ${side.name} ${line}`,
+        picks: [
+          { key: 'over', label: `ИТБ${side.short} ${line}`, prob: pOver, odds: oddsFromProb(pOver) },
+          { key: 'under', label: `ИТМ${side.short} ${line}`, prob: 1 - pOver, odds: oddsFromProb(1 - pOver) },
+        ],
+      });
+    }
   }
   return markets;
 }
@@ -728,14 +790,131 @@ function buildTeamForms(teams, matches) {
   return map;
 }
 
+/* Лайв-коррекция: пересчитывает ожидания и вероятности по текущему счёту
+   и прошедшему времени матча (2 тайма по 12 минут). */
+const HALF_MINUTES = 12;
+const MATCH_MINUTES = 24;
+
+function clockToMinutes(str) {
+  const m = String(str || '').match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]) + Number(m[3] || 0) / 60;
+}
+
+function matchLiveElapsed(m) {
+  let start = null;
+  for (const e of (m.events || [])) {
+    if (e && e.event_id === 23) {
+      start = clockToMinutes((e.params && e.params.timeevent) || e.timeevent);
+      if (start != null) break;
+    }
+  }
+  if (start == null && m.timeText) start = clockToMinutes(m.timeText);
+  if (start == null) return null;
+  const p = moscowParts();
+  let now = Number(p.hour) * 60 + Number(p.minute) + Number(p.second) / 60;
+  let elapsed = now - start;
+  if (elapsed < -12 * 60) elapsed += 24 * 60;
+  if (elapsed < 0) elapsed = 0;
+  return Math.max(0, Math.min(MATCH_MINUTES, elapsed));
+}
+
+function liveProjection(m, baseModel) {
+  if (m.homeScore == null || m.awayScore == null) return null;
+  const elapsed = matchLiveElapsed(m) ?? 0;
+  const splits = periodSplits(m);
+  const curHome = m.homeScore;
+  const curAway = m.awayScore;
+  const secondHalf = elapsed >= HALF_MINUTES || splits.length >= 2;
+  let h1Home = 0, h1Away = 0, h2Home = 0, h2Away = 0;
+  if (splits[0]) { h1Home = splits[0][0]; h1Away = splits[0][1]; }
+  else if (!secondHalf) { h1Home = curHome; h1Away = curAway; }
+  if (splits[1]) { h2Home = splits[1][0]; h2Away = splits[1][1]; }
+  else if (secondHalf) {
+    h2Home = Math.max(0, curHome - h1Home);
+    h2Away = Math.max(0, curAway - h1Away);
+  }
+  const rem1 = Math.max(0, Math.min(1, (HALF_MINUTES - Math.min(elapsed, HALF_MINUTES)) / HALF_MINUTES));
+  const rem2 = elapsed < HALF_MINUTES ? 1 : Math.max(0, Math.min(1, (MATCH_MINUTES - elapsed) / HALF_MINUTES));
+  const l1Rem = baseModel.lambda1 * rem1;
+  const l2Rem = baseModel.lambda2 * rem2;
+  const baseTotal = baseModel.lambda1 + baseModel.lambda2 || 1;
+  const fracRem = (l1Rem + l2Rem) / baseTotal;
+  const lHomeRem = baseModel.lambdaHome * fracRem;
+  const lAwayRem = baseModel.lambdaAway * fracRem;
+  const h1Total = h1Home + h1Away;
+  const h2Total = h2Home + h2Away;
+  const curTotal = curHome + curAway;
+  const remTotalLambda = l1Rem + l2Rem;
+
+  const pOverRem = (line, current, lambda) => 1 - poissonCdf(Math.floor(line - current), lambda);
+  const pUnderH1 = secondHalf ? (h1Total <= 4 ? 1 : 0) : poissonCdf(4 - h1Total, l1Rem);
+  const pOver25h1 = secondHalf ? (h1Total > 2.5 ? 1 : 0) : (1 - poissonCdf(Math.floor(2.5 - h1Total), l1Rem));
+  const pOver25h2 = pOverRem(2.5, h2Total, l2Rem);
+  const pHomeScores = curHome > 0 ? 1 : 1 - Math.exp(-lHomeRem);
+  const pAwayScores = curAway > 0 ? 1 : 1 - Math.exp(-lAwayRem);
+  const pBtts = pHomeScores * pAwayScores;
+
+  let pHome = 0, pDraw = 0, pAway = 0;
+  let top = { home: curHome, away: curAway, p: 0 };
+  for (let i = 0; i <= 9; i++) {
+    const pi = poissonPmf(i, lHomeRem);
+    for (let j = 0; j <= 9; j++) {
+      const pr = pi * poissonPmf(j, lAwayRem);
+      const hs = curHome + i, as = curAway + j;
+      if (hs > as) pHome += pr; else if (hs === as) pDraw += pr; else pAway += pr;
+      if (pr > top.p) top = { home: hs, away: as, p: pr };
+    }
+  }
+  const sum = pHome + pDraw + pAway || 1;
+  pHome /= sum; pDraw /= sum; pAway /= sum;
+  top.p /= sum;
+
+  return {
+    elapsed, secondHalf,
+    projH1: h1Total + l1Rem,
+    projH2: h2Total + l2Rem,
+    projTotal: h1Total + l1Rem + h2Total + l2Rem,
+    projHome: curHome + lHomeRem,
+    projAway: curAway + lAwayRem,
+    pUnder45h1: pUnderH1,
+    pOver45: pOverRem(4.5, curTotal, remTotalLambda),
+    pOver55: pOverRem(5.5, curTotal, remTotalLambda),
+    pOver25h1, pOver25h2, pBtts,
+    pHome, pDraw, pAway, topScore: top, topProb: top.p,
+  };
+}
+
 function analyzeMatchForBetting(m, allMatches) {
-  const model = goalsModel(m.home, m.away, allMatches);
-  const pUnder45h1 = poissonCdf(4, model.lambda1);
-  const pOver45 = poissonOver(4.5, model.lambdaTotal);
-  const pOver55 = poissonOver(5.5, model.lambdaTotal);
-  const pOver25h1 = poissonOver(2.5, model.lambda1);
-  const pOver25h2 = poissonOver(2.5, model.lambda2);
-  const pBtts = (1 - poissonPmf(0, model.lambdaHome)) * (1 - poissonPmf(0, model.lambdaAway));
+  const baseModel = goalsModel(m.home, m.away, allMatches);
+  let model = baseModel;
+  let live = null;
+  if (m.status === 'live' && m.homeScore != null && m.awayScore != null) {
+    live = liveProjection(m, baseModel);
+    if (live) {
+      model = {
+        ...baseModel,
+        lambdaTotal: live.projTotal,
+        lambda1: live.projH1,
+        lambda2: live.projH2,
+        lambdaHome: live.projHome,
+        lambdaAway: live.projAway,
+        pHome: live.pHome,
+        pDraw: live.pDraw,
+        pAway: live.pAway,
+        topScore: live.topScore,
+        topProb: live.topProb,
+        live: true,
+        elapsed: live.elapsed,
+      };
+    }
+  }
+  const pUnder45h1 = live ? live.pUnder45h1 : poissonCdf(4, baseModel.lambda1);
+  const pOver45 = live ? live.pOver45 : poissonOver(4.5, baseModel.lambdaTotal);
+  const pOver55 = live ? live.pOver55 : poissonOver(5.5, baseModel.lambdaTotal);
+  const pOver25h1 = live ? live.pOver25h1 : poissonOver(2.5, baseModel.lambda1);
+  const pOver25h2 = live ? live.pOver25h2 : poissonOver(2.5, baseModel.lambda2);
+  const pBtts = live ? live.pBtts : (1 - poissonPmf(0, baseModel.lambdaHome)) * (1 - poissonPmf(0, baseModel.lambdaAway));
   const candidates = [
     { key: 'h1u45', label: '1Т ≤ 4', prob: pUnder45h1, strong: pUnder45h1 >= 0.93, tone: 'calm' },
     { key: 'o45', label: 'ТБ 4.5', prob: pOver45, strong: pOver45 >= 0.78, tone: 'hot' },
@@ -744,9 +923,9 @@ function analyzeMatchForBetting(m, allMatches) {
     { key: 'h2o25', label: '2Т ТБ 2.5', prob: pOver25h2, strong: pOver25h2 >= 0.66, tone: 'hot' },
     { key: 'h1o25', label: '1Т ТБ 2.5', prob: pOver25h1, strong: pOver25h1 >= 0.63, tone: 'hot' },
   ];
-  const tags = candidates.filter((t) => t.strong).sort((a, b) => b.prob - a.prob).slice(0, 4);
+  const tags = candidates.filter((t) => t.strong && t.prob > 0 && t.prob < 1).sort((a, b) => b.prob - a.prob).slice(0, 4);
   return {
-    model, pUnder45h1, pOver45, pOver55, pOver25h1, pOver25h2, pBtts, tags,
+    model, pUnder45h1, pOver45, pOver55, pOver25h1, pOver25h2, pBtts, tags, live,
   };
 }
 
@@ -779,6 +958,7 @@ function matchForecastHtml(m, analysis, forms, isNext) {
   const model = analysis.model;
   const hf = forms.get(m.home);
   const af = forms.get(m.away);
+  const liveTag = analysis.live ? '<span class="forecast-live-tag">LIVE · пересчёт</span>' : '';
   const tags = analysis.tags.length
     ? `<div class="match-tags">${analysis.tags.map((t) => `<span class="match-tag ${t.tone}" title="Оценочная вероятность по модели: ${Math.round(t.prob * 100)}%">${escapeHtml(t.label)} <b>${Math.round(t.prob * 100)}%</b></span>`).join('')}</div>`
     : '';
@@ -790,7 +970,7 @@ function matchForecastHtml(m, analysis, forms, isNext) {
   const forecast = `
     <div class="match-forecast">
       <div class="forecast-grid">
-        <div class="forecast-cell"><span>Ожидаемый тотал</span><b>${model.lambdaTotal.toFixed(1)}</b></div>
+        <div class="forecast-cell"><span>Ожидаемый тотал ${liveTag}</span><b>${model.lambdaTotal.toFixed(1)}</b></div>
         <div class="forecast-cell"><span>1-й тайм</span><b>${model.lambda1.toFixed(1)}</b></div>
         <div class="forecast-cell"><span>2-й тайм</span><b>${model.lambda2.toFixed(1)}</b></div>
         <div class="forecast-cell forecast-outcomes-cell"><span>Исход</span><div class="forecast-outcomes"><b>П1 ${Math.round(model.pHome * 100)}%</b><b>X ${Math.round(model.pDraw * 100)}%</b><b>П2 ${Math.round(model.pAway * 100)}%</b></div></div>
@@ -810,11 +990,11 @@ function renderFeatureTables(matches, analyses) {
     return;
   }
   const panels = [
-    { key: 'h1u45', title: '1-й тайм ≤ 4 голов', sub: 'ТМ 4.5 в 1-м тайме', metric: (r) => r.a.pUnder45h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола за 1Т`, min: 0.8, tone: 'calm' },
-    { key: 'o45', title: 'ТБ 4.5 в матче', sub: 'базовый овер', metric: (r) => r.a.pOver45, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, min: 0.7, tone: 'hot' },
-    { key: 'o55', title: 'ТБ 5.5 в матче', sub: 'высокая результативность', metric: (r) => r.a.pOver55, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, min: 0.5, tone: 'hot' },
-    { key: 'btts', title: 'Обе забьют', sub: 'BTTS', metric: (r) => r.a.pBtts, note: (r) => `≈ ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, min: 0.8, tone: 'accent' },
-    { key: 'h2o25', title: '2-й тайм ТБ 2.5', sub: 'голы во втором тайме', metric: (r) => r.a.pOver25h2, note: (r) => `≈ ${r.a.model.lambda2.toFixed(1)} гола за 2Т`, min: 0.55, tone: 'hot' },
+    { key: 'h1u45', title: '1-й тайм ≤ 4 голов', sub: 'ТМ 4.5 в 1-м тайме', metric: (r) => r.a.pUnder45h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda1.toFixed(1)} гола за 1-й тайм`, min: 0.8, tone: 'calm' },
+    { key: 'o45', title: 'ТБ 4.5 в матче', sub: 'базовый овер', metric: (r) => r.a.pOver45, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambdaTotal.toFixed(1)} гола за матч`, min: 0.7, tone: 'hot' },
+    { key: 'o55', title: 'ТБ 5.5 в матче', sub: 'высокая результативность', metric: (r) => r.a.pOver55, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambdaTotal.toFixed(1)} гола за матч`, min: 0.5, tone: 'hot' },
+    { key: 'btts', title: 'Обе забьют', sub: 'BTTS', metric: (r) => r.a.pBtts, note: (r) => `≈ ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, noteFull: (r) => `Ожидаемые голы команд: ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, min: 0.8, tone: 'accent' },
+    { key: 'h2o25', title: '2-й тайм ТБ 2.5', sub: 'голы во втором тайме', metric: (r) => r.a.pOver25h2, note: (r) => `≈ ${r.a.model.lambda2.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda2.toFixed(1)} гола за 2-й тайм`, min: 0.55, tone: 'hot' },
   ];
   const rowsFor = (panel) => upcoming.map((m) => ({ m, a: analyses.get(m.id) }))
     .filter((r) => panel.metric(r) >= panel.min)
@@ -827,13 +1007,13 @@ function renderFeatureTables(matches, analyses) {
       <div class="feature-card tone-${panel.tone}">
         <div class="feature-card-head"><h3>${panel.title}</h3><span>${panel.sub}</span></div>
         <table class="feature-table">
-          <thead><tr><th>Матч</th><th>Прогноз</th><th>P</th><th title="Оценочный коэффициент модели с маржой 8%, не реальная линия">Кэф*</th></tr></thead>
+          <thead><tr><th>Матч</th><th>Прогноз</th><th title="P — вероятность по модели, в процентах">P, %</th><th title="Оценочный коэффициент модели с маржой 8%, не реальная линия">Кэф*</th></tr></thead>
           <tbody>
             ${rows.map((r) => {
               const p = panel.metric(r);
               return `<tr data-match-id="${r.m.id}">
                 <td class="ft-match"><span class="ft-time">${escapeHtml(r.m.timeText || '—')}</span><span class="ft-teams" title="${escapeAttr(`${r.m.home} — ${r.m.away}`)}">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
-                <td class="ft-note">${escapeHtml(panel.note(r))}</td>
+                <td class="ft-note" title="${escapeAttr(panel.noteFull ? panel.noteFull(r) : panel.note(r))}">${escapeHtml(panel.note(r))}</td>
                 <td class="ft-prob">${Math.round(p * 100)}%</td>
                 <td class="ft-odds">${oddsFromProb(p).toFixed(2)}</td>
               </tr>`;
@@ -850,7 +1030,7 @@ function renderFeatureTables(matches, analyses) {
   els.featureTables.innerHTML = `
     <div class="feature-tables-head">
       <h2>Подборки по особенностям</h2>
-      <span class="feature-tables-note">оценка модели · не реальные коэффициенты</span>
+      <span class="feature-tables-note">P — вероятность по модели · Кэф* — оценка с маржой 8%, не линия БК</span>
     </div>
     <div class="feature-grid">${cards.join('')}</div>`;
   els.featureTables.hidden = state.view !== 'matches';
@@ -1221,7 +1401,9 @@ function renderForecast(todayMatches, allMatches) {
     els.forecastBox.innerHTML = `<h3>${svg}Прогноз на следующий матч</h3><div class="forecast-body forecast-empty">В расписании текущего дня нет предстоящих матчей — прогнозировать нечего.</div>`;
     return;
   }
-  const model = goalsModel(target.home, target.away, allMatches || todayMatches);
+  const analysis = analyzeMatchForBetting(target, allMatches || todayMatches);
+  const model = analysis.model;
+  const liveTag = analysis.live ? '<span class="forecast-live-tag">LIVE · пересчёт</span>' : '';
   const outcomes = [
     { key: 'home', label: target.home, p: model.pHome },
     { key: 'draw', label: 'Ничья', p: model.pDraw },
@@ -1236,7 +1418,7 @@ function renderForecast(todayMatches, allMatches) {
   els.forecastBox.innerHTML = `
     <h3>${svg}Прогноз на следующий матч</h3>
     <div class="forecast-body">
-      <div class="forecast-match"><b>${escapeHtml(target.home)} — ${escapeHtml(target.away)}</b><span>${escapeHtml(target.timeText || '—')}</span></div>
+      <div class="forecast-match"><b>${escapeHtml(target.home)} — ${escapeHtml(target.away)}</b><span>${escapeHtml(target.timeText || '—')} ${liveTag}</span></div>
       <div class="forecast-goals">
         <div class="forecast-goal-tile"><b>${model.lambdaTotal.toFixed(1)}</b><span>голов за матч</span></div>
         <div class="forecast-goal-tile"><b>${model.lambda1.toFixed(1)}</b><span>1-й тайм</span></div>
@@ -1254,35 +1436,43 @@ function renderForecast(todayMatches, allMatches) {
         <span>Наиболее вероятный счёт: <b>${top.home}:${top.away}</b> (${Math.round(model.topProb * 100)}%)</span>
         <span>Тотал 5.5: <b>${totalPick}</b></span>
       </div>
-      <div class="rec-note">Прогноз по модели Пуассона на основе забитых и пропущенных голов команд (всего и по таймам) за загруженные матчи · ${model.games} завершённых матчей в выборке. Оценка, не гарантия результата.</div>
+      <div class="rec-note">Прогноз по модели Пуассона на основе забитых и пропущенных голов команд (всего и по таймам) за загруженные матчи · ${model.games} завершённых матчей в выборке.${analysis.live ? ' Лайв-пересчёт: учтены текущий счёт и оставшееся время.' : ''} Оценка, не гарантия результата.</div>
     </div>
   `;
 }
 
 function renderWallet(matches, allMatches) {
   const w = state.wallet;
-  const scheduled = matches.filter((m) => m.status !== 'finished');
+  const scheduled = matches.filter((m) => m.status === 'scheduled' || m.status === 'live');
   const wins = w.bets.filter((b) => b.status === 'won').length;
   const losses = w.bets.filter((b) => b.status === 'lost').length;
   const pending = w.bets.filter((b) => b.status === 'pending').length;
 
   const all = allMatches || matches;
+  const form = state.walletForm || (state.walletForm = { matchId: null, stake: 100, market: null, line: null, pick: null });
+  if (!scheduled.some((m) => m.id === Number(form.matchId))) {
+    form.matchId = scheduled.length ? scheduled[0].id : null;
+    form.market = null; form.line = null; form.pick = null;
+  }
+  const selectedMatchId = Number(form.matchId) || null;
+  const stakeValue = Number(form.stake) >= 10 ? Number(form.stake) : 100;
 
   const options = scheduled.length
-    ? scheduled.map((m) => `<option value="${m.id}">${escapeHtml(m.home)} vs ${escapeHtml(m.away)} · ${escapeHtml(m.timeText || '—')}</option>`).join('')
+    ? scheduled.map((m) => `<option value="${m.id}"${m.id === selectedMatchId ? ' selected' : ''}>${escapeHtml(m.home)} vs ${escapeHtml(m.away)} · ${escapeHtml(m.timeText || '—')}</option>`).join('')
     : `<option value="">нет предстоящих матчей</option>`;
 
   els.walletBox.innerHTML = `
-    <h3>${svgWallet()}Виртуальные деньги · ставки как у букмекера</h3>
+    <h3>${svgWallet()}Виртуальные деньги · линия как у BetBoom (виртуальная)</h3>
     <div class="wallet-balance">
       <b>${w.balance.toLocaleString('ru-RU')} ₽</b>
       <span>виртуальные · ${wins} выигрыша · ${losses} проигрыш · ${pending} в ожидании</span>
     </div>
     <div class="wallet-form">
       <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
+      <div class="wallet-line-note">Тотал матча · тотал 1-го и 2-го тайма · исходы таймов · обе забьют · индивидуальные тоталы</div>
       <div class="market-list" id="wallet-odds" aria-label="Линия ставок"></div>
       <div class="wallet-stake-row">
-        <input type="number" id="wallet-stake" min="10" step="10" value="100" aria-label="Ставка">
+        <input type="number" id="wallet-stake" min="10" step="10" value="${stakeValue}" aria-label="Ставка">
         <span class="wallet-payout" id="wallet-payout">выплата —</span>
       </div>
       <button class="btn primary" id="wallet-place" type="button">Ставка</button>
@@ -1334,14 +1524,35 @@ function renderWallet(matches, allMatches) {
         const mk = markets[Number(chip.dataset.mi)];
         const pk = mk.picks[Number(chip.dataset.pi)];
         selected = { market: mk.key, line: mk.line, pick: pk.key, odds: pk.odds, label: `${mk.title} · ${pk.label}` };
+        form.market = mk.key; form.line = mk.line ?? null; form.pick = pk.key;
         updatePayout();
       });
     });
+    // восстановить выбранный рынок после автообновления
+    if (form.market) {
+      const mi = markets.findIndex((mk) => mk.key === form.market && (mk.line ?? null) === (form.line ?? null));
+      if (mi >= 0) {
+        const pi = markets[mi].picks.findIndex((pk) => pk.key === form.pick);
+        if (pi >= 0) {
+          const chip = oddsBox.querySelector(`.odds-chip[data-mi="${mi}"][data-pi="${pi}"]`);
+          if (chip) {
+            chip.setAttribute('aria-pressed', 'true');
+            const mk = markets[mi], pk = mk.picks[pi];
+            selected = { market: mk.key, line: mk.line, pick: pk.key, odds: pk.odds, label: `${mk.title} · ${pk.label}` };
+          }
+        }
+      }
+    }
     updatePayout();
   };
 
-  if (matchSel) matchSel.addEventListener('change', () => { selected = null; renderOdds(); });
-  if (stakeInput) stakeInput.addEventListener('input', updatePayout);
+  if (matchSel) matchSel.addEventListener('change', () => {
+    form.matchId = Number(matchSel.value) || null;
+    form.market = null; form.line = null; form.pick = null;
+    selected = null;
+    renderOdds();
+  });
+  if (stakeInput) stakeInput.addEventListener('input', () => { form.stake = Number(stakeInput.value) || 0; updatePayout(); });
   renderOdds();
 
   if (placeBtn) {
@@ -1466,6 +1677,11 @@ function describeBet(b, m) {
   if (market === 'team_home') return `Индивидуальный тотал хозяев ${side} ${b.line}`;
   if (market === 'team_away') return `Индивидуальный тотал гостей ${side} ${b.line}`;
   if (market === 'btts') return `Обе забьют: ${b.pick === 'yes' ? 'да' : 'нет'}`;
+  if (market === 'double_chance') return `Двойной шанс: ${b.pick}`;
+  if (market === 'h1_1x2' || market === 'h2_1x2') {
+    const out = b.pick === 'home' ? `П1 (${home})` : b.pick === 'away' ? `П2 (${away})` : 'Ничья';
+    return `${market === 'h1_1x2' ? 'Исход 1-го тайма' : 'Исход 2-го тайма'}: ${out}`;
+  }
   return b.pick || b.outcome || '—';
 }
 
@@ -1877,11 +2093,13 @@ function scheduleRender() {
 
 /* ---------- Загрузка списка матчей ---------- */
 
-async function loadList() {
+async function loadList(silent = false) {
   state.listLoaded = true;
   state.loading = true;
-  renderStatus('Загружаю перечень матчей…', 'loading');
-  els.refreshBtn.classList.add('spinning');
+  if (!silent) {
+    renderStatus('Загружаю перечень матчей…', 'loading');
+    els.refreshBtn.classList.add('spinning');
+  }
   let listOk = false;
 
   try {
@@ -1976,8 +2194,10 @@ async function loadList() {
     }
   } catch (err) {
     // список не дошёл — показываем старую информацию, не чистим данные
-    state.snapshot = null;
-    renderStatus(`Не удалось обновить перечень: ${err.message}`, 'error');
+    if (!silent) {
+      state.snapshot = null;
+      renderStatus(`Не удалось обновить перечень: ${err.message}`, 'error');
+    }
   }
 
   refreshTeamOptions();
@@ -2027,6 +2247,7 @@ async function loadDetailsInBackground() {
 
   const total = order.length;
   if (!total) return;
+  state.detailsBusy = true;
   let done = 0;
   let next = 0;
   const CONCURRENCY = 4;
@@ -2041,12 +2262,30 @@ async function loadDetailsInBackground() {
       renderStatus(`Загружаю свежие данные… ${done}/${total}`, 'loading');
     }
   }
-  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, () => worker()));
-  if (state.loadGeneration === gen) scheduleSaveCache();
+  try {
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, total) }, () => worker()));
+    if (state.loadGeneration === gen) scheduleSaveCache();
+  } finally {
+    if (state.loadGeneration === gen) state.detailsBusy = false;
+  }
 }
 
-async function loadAll() {
-  await loadList();
+async function refreshLiveMatches() {
+  if (state.loading || state.detailsBusy) return;
+  const live = collectAllMatches().filter((m) => m.status === 'live');
+  if (!live.length) return;
+  state.detailsBusy = true;
+  try {
+    await Promise.all(live.map((m) => ensureMatchLoaded(m, { force: true })));
+    scheduleRender();
+  } finally {
+    state.detailsBusy = false;
+  }
+}
+
+async function loadAll(opts = {}) {
+  const silent = !!opts.silent;
+  await loadList(silent);
   await loadDetailsInBackground();
   renderTabs();
   renderMatches();
@@ -2059,7 +2298,7 @@ async function loadAll() {
     const suffix = isPages ? ' · обновление раз в 30 минут' : ' · сервер недоступен — показаны замороженные данные';
     renderStatus(`Снимок за ${state.snapshot.date} (${snapAt})${suffix} · детали ${loaded}/${total}`, isPages ? '' : 'error');
   } else {
-    renderStatus(`Обновлено ${timeNow()} · детали загружены ${loaded}/${total}`, '');
+    renderStatus(`Обновлено ${timeNow()} · детали загружены ${loaded}/${total} · автообновление ~10 с`, '');
   }
 }
 
@@ -2116,8 +2355,15 @@ function tickClock() {
 
 function startAutoRefresh() {
   if (state.timer) clearInterval(state.timer);
+  state.pollTick = 0;
   state.timer = setInterval(() => {
-    if (!state.loading) loadAll();
+    // статический снимок Pages обновляется workflow раз в 30 минут — не дёргаем его
+    if (state.snapshot && state.snapshot.pages) return;
+    if (state.loading || state.detailsBusy) return;
+    state.pollTick += 1;
+    const every = CONFIG.listPollTicks || 2;
+    if (state.pollTick % every === 0) loadAll({ silent: true });
+    else refreshLiveMatches();
   }, CONFIG.pollMs);
 }
 

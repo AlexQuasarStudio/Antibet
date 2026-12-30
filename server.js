@@ -185,11 +185,21 @@ function toRuDate(value) {
 
 function loadSnapshot(key, dateValue) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateValue)) return null;
-  const file = path.join(ROOT, `snapshot-${dateValue}.json`);
-  if (!fs.existsSync(file)) return null;
+  // снимки лежат в data/; корневой вариант — для обратной совместимости
+  const candidates = [
+    path.join(ROOT, 'data', `snapshot-${dateValue}.json`),
+    path.join(ROOT, `snapshot-${dateValue}.json`),
+  ];
+  let data = null;
+  for (const file of candidates) {
+    if (!fs.existsSync(file)) continue;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (parsed && parsed._date === dateValue) { data = parsed; break; }
+    } catch {}
+  }
+  if (!data) return null;
   try {
-    const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (data._date !== dateValue) return null;
     const matches = data.matches && data.matches[key];
     if (!Array.isArray(matches) || !matches.length) return null;
     return { matches, snapshot: true, at: data._at || null };

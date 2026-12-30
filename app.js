@@ -380,6 +380,126 @@ function oddsFromProb(p) {
   return Math.max(1.02, Math.round((1 / p / ODDS_MARGIN) * 100) / 100);
 }
 
+function fairOddsFromProb(p) {
+  if (!(p > 0)) return 99;
+  return Math.round((1 / p) * 100) / 100;
+}
+
+function edgeStats(prob, baseline) {
+  if (baseline == null || !(baseline > 0)) return null;
+  return {
+    pp: (prob - baseline) * 100,
+    ev: (prob / baseline - 1) * 100,
+  };
+}
+
+function computeMarketBaselines(matches) {
+  const raw = {
+    n: 0, halfN: 0,
+    outcomes: { home: 0, draw: 0, away: 0 },
+    h1Out: { home: 0, draw: 0, away: 0 },
+    h2Out: { home: 0, draw: 0, away: 0 },
+    totalsMatch: {}, totalsH1: {}, totalsH2: {},
+    teamHome: {}, teamAway: {},
+    bttsYes: 0,
+  };
+  const matchLines = [3.5, 4.5, 5.5, 6.5];
+  const halfLines = [1.5, 2.5, 3.5, 4.5];
+  const teamLines = [1.5, 2.5, 3.5];
+  for (const l of matchLines) raw.totalsMatch[l] = 0;
+  for (const l of halfLines) { raw.totalsH1[l] = 0; raw.totalsH2[l] = 0; }
+  for (const l of teamLines) { raw.teamHome[l] = 0; raw.teamAway[l] = 0; }
+  for (const m of matches || []) {
+    if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) continue;
+    raw.n += 1;
+    const total = m.homeScore + m.awayScore;
+    if (m.homeScore > m.awayScore) raw.outcomes.home += 1;
+    else if (m.homeScore === m.awayScore) raw.outcomes.draw += 1;
+    else raw.outcomes.away += 1;
+    if (m.homeScore > 0 && m.awayScore > 0) raw.bttsYes += 1;
+    for (const l of matchLines) if (total > l) raw.totalsMatch[l] += 1;
+    for (const l of teamLines) {
+      if (m.homeScore > l) raw.teamHome[l] += 1;
+      if (m.awayScore > l) raw.teamAway[l] += 1;
+    }
+    const p = periodSplits(m);
+    if (p[0] && p[1]) {
+      raw.halfN += 1;
+      const h1 = p[0][0] + p[0][1], h2 = p[1][0] + p[1][1];
+      for (const l of halfLines) {
+        if (h1 > l) raw.totalsH1[l] += 1;
+        if (h2 > l) raw.totalsH2[l] += 1;
+      }
+      const o1 = p[0][0] > p[0][1] ? 'home' : p[0][0] < p[0][1] ? 'away' : 'draw';
+      const o2 = p[1][0] > p[1][1] ? 'home' : p[1][0] < p[1][1] ? 'away' : 'draw';
+      raw.h1Out[o1] += 1;
+      raw.h2Out[o2] += 1;
+    }
+  }
+  const prob = (count, denom) => (denom > 0 ? count / denom : null);
+  const norm = (obj, denom) => {
+    const res = {};
+    for (const k of Object.keys(obj)) res[k] = prob(obj[k], denom);
+    return res;
+  };
+  const outcomes = {
+    home: prob(raw.outcomes.home, raw.n),
+    draw: prob(raw.outcomes.draw, raw.n),
+    away: prob(raw.outcomes.away, raw.n),
+  };
+  const h1Out = {
+    home: prob(raw.h1Out.home, raw.halfN),
+    draw: prob(raw.h1Out.draw, raw.halfN),
+    away: prob(raw.h1Out.away, raw.halfN),
+  };
+  const h2Out = {
+    home: prob(raw.h2Out.home, raw.halfN),
+    draw: prob(raw.h2Out.draw, raw.halfN),
+    away: prob(raw.h2Out.away, raw.halfN),
+  };
+  const dc = outcomes.home == null ? { '1X': null, '12': null, 'X2': null } : {
+    '1X': outcomes.home + outcomes.draw,
+    '12': outcomes.home + outcomes.away,
+    'X2': outcomes.draw + outcomes.away,
+  };
+  return {
+    n: raw.n, halfN: raw.halfN,
+    outcomes, h1Out, h2Out, dc,
+    totalsMatch: norm(raw.totalsMatch, raw.n),
+    totalsH1: norm(raw.totalsH1, raw.halfN),
+    totalsH2: norm(raw.totalsH2, raw.halfN),
+    teamHome: norm(raw.teamHome, raw.n),
+    teamAway: norm(raw.teamAway, raw.n),
+    bttsYes: prob(raw.bttsYes, raw.n),
+  };
+}
+
+function baselinePickProb(market, line, pick, baselines) {
+  if (!baselines) return null;
+  if (market === '1x2' || market === 'h1_1x2' || market === 'h2_1x2') {
+    const src = market === '1x2' ? baselines.outcomes : market === 'h1_1x2' ? baselines.h1Out : baselines.h2Out;
+    return src && src[pick] != null ? src[pick] : null;
+  }
+  if (market === 'double_chance') return baselines.dc && baselines.dc[pick] != null ? baselines.dc[pick] : null;
+  if (market === 'total_match' || market === 'total_h1' || market === 'total_h2') {
+    const src = market === 'total_match' ? baselines.totalsMatch : market === 'total_h1' ? baselines.totalsH1 : baselines.totalsH2;
+    const over = src ? src[String(line)] : null;
+    if (over == null) return null;
+    return pick === 'over' ? over : 1 - over;
+  }
+  if (market === 'btts') {
+    if (baselines.bttsYes == null) return null;
+    return pick === 'yes' ? baselines.bttsYes : 1 - baselines.bttsYes;
+  }
+  if (market === 'team_home' || market === 'team_away') {
+    const src = market === 'team_home' ? baselines.teamHome : baselines.teamAway;
+    const over = src ? src[String(line)] : null;
+    if (over == null) return null;
+    return pick === 'over' ? over : 1 - over;
+  }
+  return null;
+}
+
 function poissonPmf(k, lambda) {
   if (k < 0) return 0;
   if (lambda <= 0) return k === 0 ? 1 : 0;
@@ -523,7 +643,7 @@ function poissonOutcomeProb(lh, la) {
   return { home: home / sum, draw: draw / sum, away: away / sum };
 }
 
-function buildGoalMarkets(model, homeName, awayName) {
+function buildGoalMarkets(model, homeName, awayName, baselines) {
   const markets = [];
   markets.push({
     key: '1x2',
@@ -606,6 +726,12 @@ function buildGoalMarkets(model, homeName, awayName) {
           { key: 'under', label: `ИТМ${side.short} ${line}`, prob: 1 - pOver, odds: oddsFromProb(1 - pOver) },
         ],
       });
+    }
+  }
+  for (const mk of markets) {
+    for (const pk of mk.picks) {
+      pk.fair = fairOddsFromProb(pk.prob);
+      pk.edge = baselines ? edgeStats(pk.prob, baselinePickProb(mk.key, mk.line, pk.key, baselines)) : null;
     }
   }
   return markets;
@@ -885,8 +1011,9 @@ function liveProjection(m, baseModel) {
   };
 }
 
-function analyzeMatchForBetting(m, allMatches) {
+function analyzeMatchForBetting(m, allMatches, baselines) {
   const baseModel = goalsModel(m.home, m.away, allMatches);
+  const baseStats = baselines || computeMarketBaselines(allMatches);
   let model = baseModel;
   let live = null;
   if (m.status === 'live' && m.homeScore != null && m.awayScore != null) {
@@ -916,13 +1043,18 @@ function analyzeMatchForBetting(m, allMatches) {
   const pOver25h2 = live ? live.pOver25h2 : poissonOver(2.5, baseModel.lambda2);
   const pBtts = live ? live.pBtts : (1 - poissonPmf(0, baseModel.lambdaHome)) * (1 - poissonPmf(0, baseModel.lambdaAway));
   const candidates = [
-    { key: 'h1u45', label: '1Т ≤ 4', prob: pUnder45h1, strong: pUnder45h1 >= 0.93, tone: 'calm' },
-    { key: 'o45', label: 'ТБ 4.5', prob: pOver45, strong: pOver45 >= 0.78, tone: 'hot' },
-    { key: 'o55', label: 'ТБ 5.5', prob: pOver55, strong: pOver55 >= 0.58, tone: 'hot' },
-    { key: 'btts', label: 'Обе забьют', prob: pBtts, strong: pBtts >= 0.95, tone: 'accent' },
-    { key: 'h2o25', label: '2Т ТБ 2.5', prob: pOver25h2, strong: pOver25h2 >= 0.66, tone: 'hot' },
-    { key: 'h1o25', label: '1Т ТБ 2.5', prob: pOver25h1, strong: pOver25h1 >= 0.63, tone: 'hot' },
+    { key: 'h1u45', label: '1Т ≤ 4', prob: pUnder45h1, strong: pUnder45h1 >= 0.93, tone: 'calm', market: 'total_h1', line: 4.5, pick: 'under' },
+    { key: 'o45', label: 'ТБ 4.5', prob: pOver45, strong: pOver45 >= 0.78, tone: 'hot', market: 'total_match', line: 4.5, pick: 'over' },
+    { key: 'o55', label: 'ТБ 5.5', prob: pOver55, strong: pOver55 >= 0.58, tone: 'hot', market: 'total_match', line: 5.5, pick: 'over' },
+    { key: 'btts', label: 'Обе забьют', prob: pBtts, strong: pBtts >= 0.95, tone: 'accent', market: 'btts', pick: 'yes' },
+    { key: 'h2o25', label: '2Т ТБ 2.5', prob: pOver25h2, strong: pOver25h2 >= 0.66, tone: 'hot', market: 'total_h2', line: 2.5, pick: 'over' },
+    { key: 'h1o25', label: '1Т ТБ 2.5', prob: pOver25h1, strong: pOver25h1 >= 0.63, tone: 'hot', market: 'total_h1', line: 2.5, pick: 'over' },
   ];
+  for (const t of candidates) {
+    t.odds = oddsFromProb(t.prob);
+    t.fair = fairOddsFromProb(t.prob);
+    t.edge = edgeStats(t.prob, baselinePickProb(t.market, t.line, t.pick, baseStats));
+  }
   const tags = candidates.filter((t) => t.strong && t.prob > 0 && t.prob < 1).sort((a, b) => b.prob - a.prob).slice(0, 4);
   return {
     model, pUnder45h1, pOver45, pOver55, pOver25h1, pOver25h2, pBtts, tags, live,
@@ -960,8 +1092,17 @@ function matchForecastHtml(m, analysis, forms, isNext) {
   const af = forms.get(m.away);
   const liveTag = analysis.live ? '<span class="forecast-live-tag">LIVE · пересчёт</span>' : '';
   const tags = analysis.tags.length
-    ? `<div class="match-tags">${analysis.tags.map((t) => `<span class="match-tag ${t.tone}" title="Оценочная вероятность по модели: ${Math.round(t.prob * 100)}%">${escapeHtml(t.label)} <b>${Math.round(t.prob * 100)}%</b></span>`).join('')}</div>`
+    ? `<div class="match-tags">${analysis.tags.map((t) => {
+      const edge = t.edge ? ` <em class="tag-edge ${t.edge.pp >= 0 ? 'plus' : 'minus'}">${t.edge.pp >= 0 ? '+' : ''}${t.edge.pp.toFixed(1)}</em>` : '';
+      const edgeTitle = t.edge ? ` · перевес ${t.edge.pp >= 0 ? '+' : ''}${t.edge.pp.toFixed(1)} п.п. (EV ${t.edge.ev >= 0 ? '+' : ''}${t.edge.ev.toFixed(1)}%)` : '';
+      return `<span class="match-tag ${t.tone}" title="P ${Math.round(t.prob * 100)}% · Кэф* ${t.odds.toFixed(2)} (fair ${t.fair.toFixed(2)})${edgeTitle}">${escapeHtml(t.label)} <b>${Math.round(t.prob * 100)}%</b>${edge}</span>`;
+    }).join('')}</div>`
     : '';
+  const oddsRow = `
+    <div class="forecast-odds-row" title="Кэф* = 1/P/1.08 (маржа 8%), fair = 1/P; пересчитывается при каждом обновлении">
+      <span>Кэф*: П1 <b>${oddsFromProb(model.pHome).toFixed(2)}</b> · X <b>${oddsFromProb(model.pDraw).toFixed(2)}</b> · П2 <b>${oddsFromProb(model.pAway).toFixed(2)}</b></span>
+      <span>ТБ 4.5 <b>${oddsFromProb(analysis.pOver45).toFixed(2)}</b> · ТБ 5.5 <b>${oddsFromProb(analysis.pOver55).toFixed(2)}</b> · 1Т ≤4 <b>${oddsFromProb(analysis.pUnder45h1).toFixed(2)}</b> · 2Т ТБ 2.5 <b>${oddsFromProb(analysis.pOver25h2).toFixed(2)}</b> · BTTS <b>${oddsFromProb(analysis.pBtts).toFixed(2)}</b></span>
+    </div>`;
   const formBlock = `
     <div class="match-team-forms">
       <div class="team-form-box home"><span class="tf-title" title="${escapeAttr(m.home)}">${escapeHtml(m.home)}</span><span class="tf-text">${escapeHtml(formText(hf))}</span></div>
@@ -975,13 +1116,14 @@ function matchForecastHtml(m, analysis, forms, isNext) {
         <div class="forecast-cell"><span>2-й тайм</span><b>${model.lambda2.toFixed(1)}</b></div>
         <div class="forecast-cell forecast-outcomes-cell"><span>Исход</span><div class="forecast-outcomes"><b>П1 ${Math.round(model.pHome * 100)}%</b><b>X ${Math.round(model.pDraw * 100)}%</b><b>П2 ${Math.round(model.pAway * 100)}%</b></div></div>
       </div>
+      ${oddsRow}
       ${tags}
       ${formBlock}
     </div>`;
   return forecast + (isNext ? teamCompareHtml(m, hf, af) : '');
 }
 
-function renderFeatureTables(matches, analyses) {
+function renderFeatureTables(matches, analyses, baselines) {
   if (!els.featureTables) return;
   const upcoming = matches.filter((m) => m.status !== 'finished' && analyses.has(m.id));
   if (!upcoming.length) {
@@ -990,11 +1132,11 @@ function renderFeatureTables(matches, analyses) {
     return;
   }
   const panels = [
-    { key: 'h1u45', title: '1-й тайм ≤ 4 голов', sub: 'ТМ 4.5 в 1-м тайме', metric: (r) => r.a.pUnder45h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda1.toFixed(1)} гола за 1-й тайм`, min: 0.8, tone: 'calm' },
-    { key: 'o45', title: 'ТБ 4.5 в матче', sub: 'базовый овер', metric: (r) => r.a.pOver45, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambdaTotal.toFixed(1)} гола за матч`, min: 0.7, tone: 'hot' },
-    { key: 'o55', title: 'ТБ 5.5 в матче', sub: 'высокая результативность', metric: (r) => r.a.pOver55, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambdaTotal.toFixed(1)} гола за матч`, min: 0.5, tone: 'hot' },
-    { key: 'btts', title: 'Обе забьют', sub: 'BTTS', metric: (r) => r.a.pBtts, note: (r) => `≈ ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, noteFull: (r) => `Ожидаемые голы команд: ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, min: 0.8, tone: 'accent' },
-    { key: 'h2o25', title: '2-й тайм ТБ 2.5', sub: 'голы во втором тайме', metric: (r) => r.a.pOver25h2, note: (r) => `≈ ${r.a.model.lambda2.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda2.toFixed(1)} гола за 2-й тайм`, min: 0.55, tone: 'hot' },
+    { key: 'h1u45', market: 'total_h1', line: 4.5, pick: 'under', title: '1-й тайм ≤ 4 голов', sub: 'ТМ 4.5 в 1-м тайме', metric: (r) => r.a.pUnder45h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda1.toFixed(1)} гола за 1-й тайм`, min: 0.8, tone: 'calm' },
+    { key: 'o45', market: 'total_match', line: 4.5, pick: 'over', title: 'ТБ 4.5 в матче', sub: 'базовый овер', metric: (r) => r.a.pOver45, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambdaTotal.toFixed(1)} гола за матч`, min: 0.7, tone: 'hot' },
+    { key: 'o55', market: 'total_match', line: 5.5, pick: 'over', title: 'ТБ 5.5 в матче', sub: 'высокая результативность', metric: (r) => r.a.pOver55, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambdaTotal.toFixed(1)} гола за матч`, min: 0.5, tone: 'hot' },
+    { key: 'btts', market: 'btts', pick: 'yes', title: 'Обе забьют', sub: 'BTTS', metric: (r) => r.a.pBtts, note: (r) => `≈ ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, noteFull: (r) => `Ожидаемые голы команд: ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, min: 0.8, tone: 'accent' },
+    { key: 'h2o25', market: 'total_h2', line: 2.5, pick: 'over', title: '2-й тайм ТБ 2.5', sub: 'голы во втором тайме', metric: (r) => r.a.pOver25h2, note: (r) => `≈ ${r.a.model.lambda2.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda2.toFixed(1)} гола за 2-й тайм`, min: 0.55, tone: 'hot' },
   ];
   const rowsFor = (panel) => upcoming.map((m) => ({ m, a: analyses.get(m.id) }))
     .filter((r) => panel.metric(r) >= panel.min)
@@ -1003,19 +1145,24 @@ function renderFeatureTables(matches, analyses) {
   const cards = panels.map((panel) => {
     const rows = rowsFor(panel);
     if (!rows.length) return '';
+    const baseProb = baselinePickProb(panel.market, panel.line, panel.pick, baselines);
     return `
       <div class="feature-card tone-${panel.tone}">
         <div class="feature-card-head"><h3>${panel.title}</h3><span>${panel.sub}</span></div>
         <table class="feature-table">
-          <thead><tr><th>Матч</th><th>Прогноз</th><th title="P — вероятность по модели, в процентах">P, %</th><th title="Оценочный коэффициент модели с маржой 8%, не реальная линия">Кэф*</th></tr></thead>
+          <thead><tr><th>Матч</th><th title="P — вероятность по модели, в процентах">P, %</th><th title="Кэф* — оценка с маржой 8%; fair = 1/P">Кэф*</th><th title="Перевес = P модели − средняя частота рынка по дивизиону, п.п.">Перевес</th></tr></thead>
           <tbody>
             ${rows.map((r) => {
               const p = panel.metric(r);
+              const ed = edgeStats(p, baseProb);
+              const edgeHtml = ed
+                ? `<span class="ft-edge ${ed.pp >= 0 ? 'plus' : 'minus'}" title="EV ${ed.ev >= 0 ? '+' : ''}${ed.ev.toFixed(1)}% к среднему кэфу">${ed.pp >= 0 ? '+' : ''}${ed.pp.toFixed(1)}</span>`
+                : '—';
               return `<tr data-match-id="${r.m.id}">
-                <td class="ft-match"><span class="ft-time">${escapeHtml(r.m.timeText || '—')}</span><span class="ft-teams" title="${escapeAttr(`${r.m.home} — ${r.m.away}`)}">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
-                <td class="ft-note" title="${escapeAttr(panel.noteFull ? panel.noteFull(r) : panel.note(r))}">${escapeHtml(panel.note(r))}</td>
+                <td class="ft-match"><span class="ft-time">${escapeHtml(r.m.timeText || '—')}</span><span class="ft-teams" title="${escapeAttr(`${r.m.home} — ${r.m.away}`)}">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span><span class="ft-exp" title="${escapeAttr(panel.noteFull ? panel.noteFull(r) : panel.note(r))}">${escapeHtml(panel.note(r))}</span></td>
                 <td class="ft-prob">${Math.round(p * 100)}%</td>
-                <td class="ft-odds">${oddsFromProb(p).toFixed(2)}</td>
+                <td class="ft-odds" title="fair ${fairOddsFromProb(p).toFixed(2)}">${oddsFromProb(p).toFixed(2)}</td>
+                <td class="ft-edge-cell">${edgeHtml}</td>
               </tr>`;
             }).join('')}
           </tbody>
@@ -1030,7 +1177,7 @@ function renderFeatureTables(matches, analyses) {
   els.featureTables.innerHTML = `
     <div class="feature-tables-head">
       <h2>Подборки по особенностям</h2>
-      <span class="feature-tables-note">P — вероятность по модели · Кэф* — оценка с маржой 8%, не линия БК</span>
+      <span class="feature-tables-note">P — вероятность модели · Кэф* = 1/P/1.08 (fair = 1/P) · Перевес — P модели минус средняя частота рынка по дивизиону, п.п.</span>
     </div>
     <div class="feature-grid">${cards.join('')}</div>`;
   els.featureTables.hidden = state.view !== 'matches';
@@ -1401,16 +1548,22 @@ function renderForecast(todayMatches, allMatches) {
     els.forecastBox.innerHTML = `<h3>${svg}Прогноз на следующий матч</h3><div class="forecast-body forecast-empty">В расписании текущего дня нет предстоящих матчей — прогнозировать нечего.</div>`;
     return;
   }
-  const analysis = analyzeMatchForBetting(target, allMatches || todayMatches);
+  const baseMatches = allMatches || todayMatches;
+  const baselines = computeMarketBaselines(baseMatches);
+  const analysis = analyzeMatchForBetting(target, baseMatches, baselines);
   const model = analysis.model;
   const liveTag = analysis.live ? '<span class="forecast-live-tag">LIVE · пересчёт</span>' : '';
+  const edgeStr = (market, line, pick, prob) => {
+    const ed = edgeStats(prob, baselinePickProb(market, line, pick, baselines));
+    return ed ? `${ed.pp >= 0 ? '+' : ''}${ed.pp.toFixed(1)} п.п.` : '—';
+  };
   const outcomes = [
     { key: 'home', label: target.home, p: model.pHome },
     { key: 'draw', label: 'Ничья', p: model.pDraw },
     { key: 'away', label: target.away, p: model.pAway },
   ];
   const best = outcomes.reduce((a, b) => (b.p > a.p ? b : a));
-  const pOver55 = poissonOver(5.5, model.lambdaTotal);
+  const pOver55 = analysis.pOver55;
   const totalPick = pOver55 >= 0.5
     ? `ТБ 5.5 · ${Math.round(pOver55 * 100)}%`
     : `ТМ 5.5 · ${Math.round((1 - pOver55) * 100)}%`;
@@ -1435,6 +1588,8 @@ function renderForecast(todayMatches, allMatches) {
         <span>Прогноз исхода: <b>${best.key === 'home' ? 'победа ' + escapeHtml(target.home) : best.key === 'away' ? 'победа ' + escapeHtml(target.away) : 'ничья'}</b></span>
         <span>Наиболее вероятный счёт: <b>${top.home}:${top.away}</b> (${Math.round(model.topProb * 100)}%)</span>
         <span>Тотал 5.5: <b>${totalPick}</b></span>
+        <span>Кэф*: П1 <b>${oddsFromProb(model.pHome).toFixed(2)}</b> · X <b>${oddsFromProb(model.pDraw).toFixed(2)}</b> · П2 <b>${oddsFromProb(model.pAway).toFixed(2)}</b> · ТБ 5.5 <b>${oddsFromProb(analysis.pOver55).toFixed(2)}</b> · ТМ 5.5 <b>${oddsFromProb(1 - analysis.pOver55).toFixed(2)}</b></span>
+        <span>Перевес к среднему: ТБ 4.5 <b>${edgeStr('total_match', 4.5, 'over', analysis.pOver45)}</b> · ТБ 5.5 <b>${edgeStr('total_match', 5.5, 'over', analysis.pOver55)}</b> · 1Т ≤4 <b>${edgeStr('total_h1', 4.5, 'under', analysis.pUnder45h1)}</b> · 2Т ТБ 2.5 <b>${edgeStr('total_h2', 2.5, 'over', analysis.pOver25h2)}</b> · BTTS <b>${edgeStr('btts', undefined, 'yes', analysis.pBtts)}</b></span>
       </div>
       <div class="rec-note">Прогноз по модели Пуассона на основе забитых и пропущенных голов команд (всего и по таймам) за загруженные матчи · ${model.games} завершённых матчей в выборке.${analysis.live ? ' Лайв-пересчёт: учтены текущий счёт и оставшееся время.' : ''} Оценка, не гарантия результата.</div>
     </div>
@@ -1469,7 +1624,7 @@ function renderWallet(matches, allMatches) {
     </div>
     <div class="wallet-form">
       <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
-      <div class="wallet-line-note">Тотал матча · тотал 1-го и 2-го тайма · исходы таймов · обе забьют · индивидуальные тоталы</div>
+      <div class="wallet-line-note">Тотал матча · тотал 1-го и 2-го тайма · исходы таймов · обе забьют · индивидуальные тоталы · Кэф* = 1/P/1.08, под ним перевес к среднему (п.п.)</div>
       <div class="market-list" id="wallet-odds" aria-label="Линия ставок"></div>
       <div class="wallet-stake-row">
         <input type="number" id="wallet-stake" min="10" step="10" value="${stakeValue}" aria-label="Ставка">
@@ -1505,16 +1660,21 @@ function renderWallet(matches, allMatches) {
     selected = null;
     if (!m) { oddsBox.innerHTML = ''; updatePayout(); return; }
     const model = goalsModel(m.home, m.away, all);
-    const markets = buildGoalMarkets(model, m.home, m.away);
+    const baselines = computeMarketBaselines(all);
+    const markets = buildGoalMarkets(model, m.home, m.away, baselines);
     oddsBox.innerHTML = markets.map((mk, mi) => `
       <div class="market-block">
         <div class="market-title">${escapeHtml(mk.title)}</div>
         <div class="market-picks${mk.picks.length === 3 ? ' three' : ''}">
-          ${mk.picks.map((p, pi) => `
-            <button type="button" class="odds-chip" data-mi="${mi}" data-pi="${pi}" aria-pressed="false" title="${escapeAttr(`${mk.title} · ${p.label}`)}">
+          ${mk.picks.map((p, pi) => {
+            const edgeTxt = p.edge ? ` · перевес ${p.edge.pp >= 0 ? '+' : ''}${p.edge.pp.toFixed(1)} п.п. (EV ${p.edge.ev >= 0 ? '+' : ''}${p.edge.ev.toFixed(1)}%)` : '';
+            const edgeHtml = p.edge ? `<span class="odds-edge ${p.edge.pp >= 0 ? 'plus' : 'minus'}">${p.edge.pp >= 0 ? '+' : ''}${p.edge.pp.toFixed(1)}</span>` : '';
+            return `
+            <button type="button" class="odds-chip" data-mi="${mi}" data-pi="${pi}" aria-pressed="false" title="${escapeAttr(`${mk.title} · ${p.label} · P ${Math.round(p.prob * 100)}% · fair ${p.fair.toFixed(2)} · Кэф* ${p.odds.toFixed(2)}${edgeTxt}`)}">
               <span class="odds-label">${escapeHtml(p.label)}</span>
-              <span class="odds-value">${p.odds.toFixed(2)}</span>
-            </button>`).join('')}
+              <span class="odds-values"><span class="odds-value">${p.odds.toFixed(2)}</span>${edgeHtml}</span>
+            </button>`;
+          }).join('')}
         </div>
       </div>`).join('');
     oddsBox.querySelectorAll('.odds-chip').forEach((chip) => {
@@ -1860,12 +2020,13 @@ function renderMatches() {
   const teamNames = new Set();
   for (const m of matches) { if (m.home) teamNames.add(m.home); if (m.away) teamNames.add(m.away); }
   const forms = buildTeamForms(teamNames, allMatches);
+  const baselines = computeMarketBaselines(allMatches);
   const analyses = new Map();
   for (const m of matches) {
     if (m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
-    analyses.set(m.id, analyzeMatchForBetting(m, allMatches));
+    analyses.set(m.id, analyzeMatchForBetting(m, allMatches, baselines));
   }
-  renderFeatureTables(matches, analyses);
+  renderFeatureTables(matches, analyses, baselines);
 
   if (!filtered.length) {
     els.matches.innerHTML = `

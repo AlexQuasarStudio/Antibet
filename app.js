@@ -227,7 +227,7 @@ async function fetchDivisions(date) {
     const res = await fetch(`/api/divisions?date=${encodeURIComponent(date)}`, { cache: 'no-store' });
     if (res.ok) return await res.json();
   } catch { /* локальный прокси недоступен — переходим к снимку */ }
-  const snap = await fetch(`/data/snapshot-${date}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  const snap = await fetch(`data/snapshot-${date}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (!snap || !snap.matches) throw new Error(`данных для ${date} нет`);
   const out = {};
   for (const key of ['a', 'b', 'd', 'e']) {

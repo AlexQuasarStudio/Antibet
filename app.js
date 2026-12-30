@@ -867,7 +867,7 @@ function scrollToMatchCard(matchId) {
 /* ---------- Рекомендация ---------- */
 
 function findNextMatch(matches) {
-  const scheduled = matches.filter((m) => m.status !== 'finished');
+  const scheduled = matches.filter((m) => m.status === 'scheduled' || m.status === 'live');
   if (!scheduled.length) return null;
   return [...scheduled].sort((a, b) => String(a.timeText || '99:99').localeCompare(String(b.timeText || '99:99')))[0] || null;
 }
@@ -1548,7 +1548,7 @@ function renderSummary() {
   const all = collectAllMatches();
   const finished = all.filter((m) => m.status === 'finished').length;
   const live = all.filter((m) => m.status === 'live').length;
-  const goals = all.reduce((acc, m) => acc + (m.goals ? m.goals.length : 0), 0);
+  const goals = all.reduce((acc, m) => acc + ((m.status === 'finished' || m.status === 'live') && m.goals ? m.goals.length : 0), 0);
   const loaded = all.filter((m) => m.loaded).length;
 
   els.sumTotal.textContent = all.length;
@@ -1581,7 +1581,8 @@ function renderTabs() {
 
 function filteredMatches(matches) {
   let list = matches;
-  if (state.filterStatus !== 'all') list = list.filter((m) => m.status === state.filterStatus);
+  if (state.filterStatus === 'scheduled') list = list.filter((m) => m.status === 'scheduled' || m.status === 'pending');
+  else if (state.filterStatus !== 'all') list = list.filter((m) => m.status === state.filterStatus);
   if (state.filterTeam !== 'all') list = list.filter((m) => m.home === state.filterTeam || m.away === state.filterTeam);
   return list;
 }
@@ -1645,7 +1646,7 @@ function renderMatches() {
   const forms = buildTeamForms(teamNames, allMatches);
   const analyses = new Map();
   for (const m of matches) {
-    if (m.status === 'finished' || !m.home || !m.away) continue;
+    if (m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
     analyses.set(m.id, analyzeMatchForBetting(m, allMatches));
   }
   renderFeatureTables(matches, analyses);
@@ -1692,7 +1693,8 @@ function renderMatches() {
     // --- статусный бейдж ---
     const statusBadge = m.status === 'live' ? '<span class="match-status live">Live</span>'
       : m.status === 'finished' ? '<span class="match-status finished">Завершён</span>'
-        : '<span class="match-status scheduled">Предстоит</span>';
+        : m.status === 'pending' ? '<span class="match-status pending">Уточняется</span>'
+          : '<span class="match-status scheduled">Предстоит</span>';
 
     const nextBadge = isNext
       ? `<span class="next-match-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l5 3.5-5 3.5z" stroke-linejoin="round"/></svg>Следующий матч</span>`
@@ -1716,8 +1718,9 @@ function renderMatches() {
         ${periodLine}
       </div>`;
 
-    // --- команды и счёт ---
-    const scoreHtml = (m.homeScore !== null && m.awayScore !== null)
+    // --- команды и счёт: у предстоящих/уточняемых счёт не показываем ---
+    const played = m.status === 'finished' || m.status === 'live';
+    const scoreHtml = (played && m.homeScore !== null && m.awayScore !== null)
       ? `<div class="score"><span class="num ${homeWin ? 'winner' : ''}">${m.homeScore}</span><span class="sep">:</span><span class="num ${awayWin ? 'winner' : ''}">${m.awayScore}</span></div>`
       : `<div class="score"><span class="pending">— : —</span></div>`;
 
@@ -1746,7 +1749,7 @@ function renderMatches() {
       goalsBlock = `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
     }
 
-    const forecastBlock = isUpcoming && analysis ? matchForecastHtml(m, analysis, forms, isNext) : '';
+    const forecastBlock = isUpcoming && analysis && m.status !== 'pending' ? matchForecastHtml(m, analysis, forms, isNext) : '';
     if (m.status === 'finished') {
       card.innerHTML = `${head}${body}${goalsBlock}`;
     } else if (m.status === 'live') {
@@ -1893,24 +1896,80 @@ async function loadList() {
         const p = prevById.get(raw.id);
         const title = raw.title || '';
         const { home, away } = parseTitle(title);
-        const homeScore = typeof raw.homeScore === 'number' ? raw.homeScore : (p ? p.homeScore : null);
-        const awayScore = typeof raw.awayScore === 'number' ? raw.awayScore : (p ? p.awayScore : null);
+
+        // Полный снимок (Pages / офлайн): в raw уже есть статус, голы и таймы —
+        // он свежее localStorage-кэша, поэтому берём его напрямую.
+        if (raw.loaded === true && raw.status) {
+          const notStarted = raw.status === 'scheduled';
+          return {
+            id: raw.id,
+            title,
+            division: div.key,
+            home: raw.home || (p ? p.home : home),
+            away: raw.away || (p ? p.away : away),
+            homeScore: notStarted ? null : (raw.homeScore ?? null),
+            awayScore: notStarted ? null : (raw.awayScore ?? null),
+            seasonId: raw.seasonId || null,
+            loaded: true,
+            events: notStarted ? [] : (Array.isArray(raw.events) ? raw.events : []),
+            goals: notStarted ? [] : (Array.isArray(raw.goals) ? raw.goals : []),
+            status: raw.status,
+            periodScore: notStarted ? null : (raw.periodScore ?? null),
+            timeText: raw.timeText ?? (p ? p.timeText : null),
+            logos: raw.logos || { home: null, away: null },
+          };
+        }
+
+        // Короткий список сервера: статуса в нём нет, но счёт уже может быть.
+        const rawHasScore = typeof raw.homeScore === 'number' && typeof raw.awayScore === 'number';
+        const rawHomeScore = typeof raw.homeScore === 'number' ? raw.homeScore : null;
+        const rawAwayScore = typeof raw.awayScore === 'number' ? raw.awayScore : null;
+
+        if (!p) {
+          const baseScore = rawHasScore ? rawHomeScore : null;
+          const baseScoreAway = rawHasScore ? rawAwayScore : null;
+          return {
+            id: raw.id,
+            title,
+            division: div.key,
+            home: raw.home || home,
+            away: raw.away || away,
+            homeScore: baseScore,
+            awayScore: baseScoreAway,
+            seasonId: raw.seasonId || null,
+            loaded: false,
+            events: [],
+            goals: [],
+            status: raw.status || (rawHasScore ? 'finished' : 'scheduled'),
+            periodScore: null,
+            timeText: raw.timeText ?? null,
+            logos: raw.logos || { home: null, away: null },
+          };
+        }
+
+        // Если в кэше матч ещё «Предстоит», а свежий список уже отдаёт счёт —
+        // статус устарел. Сбрасываем детали и отдаём матч фоновому обновлению,
+        // чтобы он получил настоящий статус (live/finished), голы и таймы.
+        if (p.status === 'scheduled' && rawHasScore) {
+          return {
+            ...p,
+            title,
+            homeScore: null,
+            awayScore: null,
+            loaded: false,
+            events: [],
+            goals: [],
+            periodScore: null,
+            status: 'pending',
+          };
+        }
+
         return {
-          id: raw.id,
+          ...p,
           title,
-          division: div.key,
-          home: p ? p.home : (raw.home || home),
-          away: p ? p.away : (raw.away || away),
-          homeScore,
-          awayScore,
-          seasonId: raw.seasonId || null,
-          loaded: p ? p.loaded : raw.loaded === true,
-          events: p ? p.events : (raw.events || []),
-          goals: p ? p.goals : (raw.goals || []),
-          status: p ? p.status : (raw.status || (homeScore !== null && awayScore !== null ? 'finished' : 'scheduled')),
-          periodScore: p ? p.periodScore : (raw.periodScore ?? null),
-          timeText: p ? p.timeText : (raw.timeText ?? null),
-          logos: p ? p.logos : (raw.logos || { home: null, away: null }),
+          homeScore: rawHasScore ? rawHomeScore : (p.homeScore ?? null),
+          awayScore: rawHasScore ? rawAwayScore : (p.awayScore ?? null),
+          seasonId: raw.seasonId || p.seasonId || null,
         };
       });
       state.divisions.set(div.key, { division: div, matches });
@@ -2007,10 +2066,22 @@ async function loadAll() {
 function applyMatchData(m, data) {
   const info = data.gameInfo || {};
   const score = info.score || {};
-  m.homeScore = score.home !== undefined && score.home !== null ? score.home : m.homeScore;
-  m.awayScore = score.away !== undefined && score.away !== null ? score.away : m.awayScore;
-  m.periodScore = score.score_period || null;
-  m.status = statusFromMatch(info);
+  const status = statusFromMatch(info);
+  m.status = status;
+  if (status === 'scheduled') {
+    // Матч ещё не начался — никаких голов и счёта, даже если они пришли из списка/кэша
+    m.homeScore = null;
+    m.awayScore = null;
+    m.periodScore = null;
+    m.events = [];
+    m.goals = [];
+  } else {
+    if (score.home !== undefined && score.home !== null) m.homeScore = score.home;
+    if (score.away !== undefined && score.away !== null) m.awayScore = score.away;
+    m.periodScore = score.score_period || null;
+    m.events = Array.isArray(data.events) ? data.events : [];
+    m.goals = Array.isArray(data.goals) ? data.goals : extractGoals(m.events);
+  }
   m.timeText = formatTime(info.date) || m.timeText;
   const teams = info.teams || {};
   m.home = (teams.home && teams.home.name) || m.home;
@@ -2019,8 +2090,6 @@ function applyMatchData(m, data) {
     home: (teams.home && teams.home.logo) || null,
     away: (teams.away && teams.away.logo) || null,
   };
-  m.events = Array.isArray(data.events) ? data.events : [];
-  m.goals = Array.isArray(data.goals) ? data.goals : extractGoals(m.events);
   m.loaded = true;
   evaluateWallet();
 }

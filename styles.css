@@ -1310,7 +1310,7 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
   white-space: nowrap;
 }
 
-.match-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+.match-tags { display: flex; flex-wrap: wrap; gap: 5px; min-height: 22px; }
 
 .match-tag {
   display: inline-flex;

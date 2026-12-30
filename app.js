@@ -1091,13 +1091,12 @@ function matchForecastHtml(m, analysis, forms, isNext) {
   const hf = forms.get(m.home);
   const af = forms.get(m.away);
   const liveTag = analysis.live ? '<span class="forecast-live-tag">LIVE · пересчёт</span>' : '';
-  const tags = analysis.tags.length
-    ? `<div class="match-tags">${analysis.tags.map((t) => {
-      const edge = t.edge ? ` <em class="tag-edge ${t.edge.pp >= 0 ? 'plus' : 'minus'}">${t.edge.pp >= 0 ? '+' : ''}${t.edge.pp.toFixed(1)}</em>` : '';
-      const edgeTitle = t.edge ? ` · перевес ${t.edge.pp >= 0 ? '+' : ''}${t.edge.pp.toFixed(1)} п.п. (EV ${t.edge.ev >= 0 ? '+' : ''}${t.edge.ev.toFixed(1)}%)` : '';
-      return `<span class="match-tag ${t.tone}" title="P ${Math.round(t.prob * 100)}% · Кэф* ${t.odds.toFixed(2)} (fair ${t.fair.toFixed(2)})${edgeTitle}">${escapeHtml(t.label)} <b>${Math.round(t.prob * 100)}%</b>${edge}</span>`;
-    }).join('')}</div>`
-    : '';
+  const tagItems = analysis.tags.map((t) => {
+    const edge = t.edge ? ` <em class="tag-edge ${t.edge.pp >= 0 ? 'plus' : 'minus'}">${t.edge.pp >= 0 ? '+' : ''}${t.edge.pp.toFixed(1)}</em>` : '';
+    const edgeTitle = t.edge ? ` · перевес ${t.edge.pp >= 0 ? '+' : ''}${t.edge.pp.toFixed(1)} п.п. (EV ${t.edge.ev >= 0 ? '+' : ''}${t.edge.ev.toFixed(1)}%)` : '';
+    return `<span class="match-tag ${t.tone}" title="P ${Math.round(t.prob * 100)}% · Кэф* ${t.odds.toFixed(2)} (fair ${t.fair.toFixed(2)})${edgeTitle}">${escapeHtml(t.label)} <b>${Math.round(t.prob * 100)}%</b>${edge}</span>`;
+  }).join('');
+  const tags = `<div class="match-tags">${tagItems}</div>`;
   const oddsRow = `
     <div class="forecast-odds-row" title="Кэф* = 1/P/1.08 (маржа 8%), fair = 1/P; пересчитывается при каждом обновлении">
       <span>Кэф*: П1 <b>${oddsFromProb(model.pHome).toFixed(2)}</b> · X <b>${oddsFromProb(model.pDraw).toFixed(2)}</b> · П2 <b>${oddsFromProb(model.pAway).toFixed(2)}</b></span>
@@ -1174,12 +1173,16 @@ function renderFeatureTables(matches, analyses, baselines) {
     els.featureTables.innerHTML = '';
     return;
   }
-  els.featureTables.innerHTML = `
+  const tablesHtml = `
     <div class="feature-tables-head">
       <h2>Подборки по особенностям</h2>
       <span class="feature-tables-note">P — вероятность модели · Кэф* = 1/P/1.08 (fair = 1/P) · Перевес — P модели минус средняя частота рынка по дивизиону, п.п.</span>
     </div>
     <div class="feature-grid">${cards.join('')}</div>`;
+  if (els.featureTables._html !== tablesHtml) {
+    els.featureTables.innerHTML = tablesHtml;
+    els.featureTables._html = tablesHtml;
+  }
   els.featureTables.hidden = state.view !== 'matches';
 }
 
@@ -1329,6 +1332,12 @@ async function loadHistoryData() {
 function renderReport() {
   const div = CONFIG.divisions.find((d) => d.key === state.activeDivision);
   if (!div) return;
+  const scrollEl = document.scrollingElement || document.documentElement;
+  const savedScroll = scrollEl ? scrollEl.scrollTop : 0;
+  const active = document.activeElement;
+  const activeInfo = active && /^(INPUT|SELECT|TEXTAREA)$/.test(active.tagName)
+    ? { id: active.id, start: active.selectionStart, end: active.selectionEnd }
+    : null;
   const matches = computeDivisionMatches();
   const allMatches = computeCachedDivisionMatches();
   const divisionName = div.name;
@@ -1364,47 +1373,58 @@ function renderReport() {
   for (const m of allMatches) { if (m.home) teamNames.add(m.home); if (m.away) teamNames.add(m.away); }
   const teams = [...teamNames].map((t) => teamStats(t, allMatches)).sort((a, b) => (b.winRate - a.winRate) || (b.goalsFor - a.goalsFor));
 
-  els.reportTeams.innerHTML = '';
-  for (const st of teams) {
+  const teamsHtml = teams.map((st) => {
     const teamMatch = allMatches.find((m) => m.home === st.team || m.away === st.team);
     const logo = teamMatch ? (teamMatch.home === st.team ? teamMatch.logos.home : teamMatch.logos.away) : null;
     const draws = st.draws ?? 0;
-    const card = document.createElement('div');
-    card.className = 'team-card';
-    card.dataset.team = st.team;
-    card.innerHTML = `
-      <div class="team-card-head">
-        ${logo ? `<img class="team-logo" src="${escapeAttr(logo)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
-        <div>
-          <div class="team-name">${escapeHtml(st.team)}</div>
-          <div class="team-sub">${st.finished} матчей · ${st.wins} побед · ${draws} ничьих · ${st.losses} поражений</div>
+    return `
+      <div class="team-card" data-team="${escapeAttr(st.team)}">
+        <div class="team-card-head">
+          ${logo ? `<img class="team-logo" src="${escapeAttr(logo)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
+          <div>
+            <div class="team-name">${escapeHtml(st.team)}</div>
+            <div class="team-sub">${st.finished} матчей · ${st.wins} побед · ${draws} ничьих · ${st.losses} поражений</div>
+          </div>
         </div>
-      </div>
-      <div class="team-stats">
-        <div class="stat"><b>${st.winRate}%</b><span>победы</span></div>
-        <div class="stat"><b>${st.goalsFor}</b><span>забито</span></div>
-        <div class="stat"><b>${st.goalsAgainst}</b><span>пропущено</span></div>
-        <div class="stat"><b>${st.avgGoals.toFixed(1)}</b><span>гола/матч</span></div>
-        <div class="stat"><b>${st.firstGoalMatches}</b><span>первым голом</span></div>
-        <div class="stat"><b>${st.firstGoalWins}</b><span>+1 гол → победа</span></div>
-        <div class="stat"><b>${st.yellow}/${st.red}</b><span>ж/к карточки</span></div>
-        <div class="stat"><b>${st.p1Goals}/${st.p2Goals}</b><span>Т1/Т2</span></div>
-      </div>
-      <div class="team-goals-bar">
-        <span>${st.goalsFor}:${st.goalsAgainst}</span>
-        <div class="bar"><i style="width:${st.goalsFor + st.goalsAgainst > 0 ? Math.round((st.goalsFor / (st.goalsFor + st.goalsAgainst)) * 100) : 50}%"></i></div>
-        <span>${st.winRate}%</span>
-      </div>
-    `;
-    els.reportTeams.appendChild(card);
+        <div class="team-stats">
+          <div class="stat"><b>${st.winRate}%</b><span>победы</span></div>
+          <div class="stat"><b>${st.goalsFor}</b><span>забито</span></div>
+          <div class="stat"><b>${st.goalsAgainst}</b><span>пропущено</span></div>
+          <div class="stat"><b>${st.avgGoals.toFixed(1)}</b><span>гола/матч</span></div>
+          <div class="stat"><b>${st.firstGoalMatches}</b><span>первым голом</span></div>
+          <div class="stat"><b>${st.firstGoalWins}</b><span>+1 гол → победа</span></div>
+          <div class="stat"><b>${st.yellow}/${st.red}</b><span>ж/к карточки</span></div>
+          <div class="stat"><b>${st.p1Goals}/${st.p2Goals}</b><span>Т1/Т2</span></div>
+        </div>
+        <div class="team-goals-bar">
+          <span>${st.goalsFor}:${st.goalsAgainst}</span>
+          <div class="bar"><i style="width:${st.goalsFor + st.goalsAgainst > 0 ? Math.round((st.goalsFor / (st.goalsFor + st.goalsAgainst)) * 100) : 50}%"></i></div>
+          <span>${st.winRate}%</span>
+        </div>
+      </div>`;
+  }).join('');
+  if (els.reportTeams._html !== teamsHtml) {
+    els.reportTeams.innerHTML = teamsHtml;
+    els.reportTeams._html = teamsHtml;
   }
-
   renderStandings(allMatches);
   renderRecommendation(allMatches, matches);
   renderForecast(matches, allMatches);
   renderWallet(matches, allMatches);
   renderSimulation(allMatches);
   renderHistory();
+  if (state.view === 'report') {
+    if (scrollEl && Math.abs(scrollEl.scrollTop - savedScroll) > 1) scrollEl.scrollTop = savedScroll;
+    if (activeInfo && activeInfo.id) {
+      const el = document.getElementById(activeInfo.id);
+      if (el) {
+        el.focus({ preventScroll: true });
+        if (activeInfo.start != null && typeof el.setSelectionRange === 'function') {
+          try { el.setSelectionRange(activeInfo.start, activeInfo.end ?? activeInfo.start); } catch { /* ignore */ }
+        }
+      }
+    }
+  }
 }
 
 function standingsRows(matches) {
@@ -1927,10 +1947,11 @@ function renderSummary() {
   const goals = all.reduce((acc, m) => acc + ((m.status === 'finished' || m.status === 'live') && m.goals ? m.goals.length : 0), 0);
   const loaded = all.filter((m) => m.loaded).length;
 
-  els.sumTotal.textContent = all.length;
-  els.sumFinished.textContent = finished;
-  els.sumLive.textContent = live;
-  els.sumGoals.textContent = goals;
+  const setText = (el, val) => { const s = String(val); if (el && el.textContent !== s) el.textContent = s; };
+  setText(els.sumTotal, all.length);
+  setText(els.sumFinished, finished);
+  setText(els.sumLive, live);
+  setText(els.sumGoals, goals);
   els.statusLine.dataset.loaded = `${loaded}/${all.length}`;
 }
 
@@ -2040,9 +2061,19 @@ function renderMatches() {
     return;
   }
 
-  els.matches.innerHTML = '';
+  const existing = new Map();
+  for (const el of [...els.matches.children]) {
+    if (el.classList && el.classList.contains('match') && el.dataset.matchId) existing.set(el.dataset.matchId, el);
+    else el.remove();
+  }
+  const keep = new Set();
+  let prevEl = null;
   for (const m of filtered) {
-    const card = document.createElement('article');
+    let card = existing.get(String(m.id));
+    if (!card) {
+      card = document.createElement('article');
+      card.dataset.matchId = m.id;
+    }
     const isUpcoming = m.status !== 'finished';
     const analysis = analyses.get(m.id) || null;
     const isNext = isUpcoming && nextMatch && m.id === nextMatch.id;
@@ -2058,8 +2089,7 @@ function renderMatches() {
       firstGoalWin = !!(g && winnerTeam && g.team === winnerTeam);
     }
 
-    card.dataset.matchId = m.id;
-    card.className = 'match'
+    const cardClass = 'match'
       + (m.status === 'live' ? ' live' : '')
       + (m.loaded ? '' : ' is-loading')
       + (homeWin ? ' home-win' : awayWin ? ' away-win' : '')
@@ -2127,15 +2157,31 @@ function renderMatches() {
     }
 
     const forecastBlock = isUpcoming && analysis && m.status !== 'pending' ? matchForecastHtml(m, analysis, forms, isNext) : '';
+    let content;
     if (m.status === 'finished') {
-      card.innerHTML = `${head}${body}${goalsBlock}`;
+      content = `${head}${body}${goalsBlock}`;
     } else if (m.status === 'live') {
-      card.innerHTML = `${head}${body}${forecastBlock}${goalsBlock}`;
+      content = `${head}${body}${forecastBlock}${goalsBlock}`;
     } else {
       const pending = m.loaded ? '' : `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
-      card.innerHTML = `${head}${body}${forecastBlock}${pending}`;
+      content = `${head}${body}${forecastBlock}${pending}`;
     }
-    els.matches.appendChild(card);
+    const fp = cardClass + '\u0001' + content;
+    if (card._fp !== fp || card.className !== cardClass) {
+      card.className = cardClass;
+      card.innerHTML = content;
+      card._fp = fp;
+    }
+    if (prevEl) {
+      if (prevEl.nextElementSibling !== card) els.matches.insertBefore(card, prevEl.nextElementSibling);
+    } else if (els.matches.firstElementChild !== card) {
+      els.matches.insertBefore(card, els.matches.firstElementChild);
+    }
+    prevEl = card;
+    keep.add(card);
+  }
+  for (const el of [...els.matches.children]) {
+    if (el.classList && el.classList.contains('match') && !keep.has(el)) el.remove();
   }
 }
 
@@ -2361,11 +2407,13 @@ async function loadList(silent = false) {
     }
   }
 
-  refreshTeamOptions();
-  renderTabs();
-  renderMatches();
-  renderSummary();
-  if (state.view === 'report') renderReport();
+  if (!silent) {
+    refreshTeamOptions();
+    renderTabs();
+    renderMatches();
+    renderSummary();
+    if (state.view === 'report') renderReport();
+  }
   els.refreshBtn.classList.remove('spinning');
   state.loading = false;
   state.lastUpdate = new Date();
@@ -2380,7 +2428,7 @@ async function loadList(silent = false) {
    По одному матчу за раз, по одному за раз с задержкой —
    ровно так, как человек смотрит матч за матчем. */
 
-async function loadDetailsInBackground() {
+async function loadDetailsInBackground(silent = false) {
   const gen = ++state.loadGeneration;
   const pagesMode = !!(state.snapshot && state.snapshot.pages);
   // в Pages-режиме снимок заморожен — фоновое обновление бессмысленно и честно
@@ -2420,7 +2468,7 @@ async function loadDetailsInBackground() {
       await ensureMatchLoaded(m, { force: m.status === 'live' });
       if (state.loadGeneration !== gen) return;
       done += 1;
-      renderStatus(`Загружаю свежие данные… ${done}/${total}`, 'loading');
+      if (!silent) renderStatus(`Загружаю свежие данные… ${done}/${total}`, 'loading');
     }
   }
   try {
@@ -2447,10 +2495,14 @@ async function refreshLiveMatches() {
 async function loadAll(opts = {}) {
   const silent = !!opts.silent;
   await loadList(silent);
-  await loadDetailsInBackground();
-  renderTabs();
-  renderMatches();
-  renderSummary();
+  await loadDetailsInBackground(silent);
+  if (!silent) {
+    renderTabs();
+    renderMatches();
+    renderSummary();
+  } else {
+    scheduleRender();
+  }
   const loaded = collectAllMatches().filter((m) => m.loaded).length;
   const total = collectAllMatches().length;
   const snapAt = state.snapshot && state.snapshot.at ? state.snapshot.at : null;

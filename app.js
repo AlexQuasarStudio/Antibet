@@ -87,6 +87,7 @@ const els = {
   reportTotals: $('#report-totals'),
   reportTeams: $('#report-teams'),
   recommendationBox: $('#recommendation-box'),
+  forecastBox: $('#forecast-box'),
   walletBox: $('#wallet-box'),
   simulationBox: $('#simulation-box'),
   historyBox: $('#history-box'),
@@ -310,42 +311,239 @@ function walletReset() {
   renderReport();
 }
 
-function betEvaluate(bet) {
-  const m = collectAllMatches().find((x) => x.id === bet.matchId)
-    || computeCachedDivisionMatches().find((x) => x.id === bet.matchId);
-  if (!m) return 'pending';
-  if (m.status !== 'finished') return 'pending';
-  if (bet.outcome === 'draw') return m.homeScore === m.awayScore ? 'won' : 'lost';
-  if (bet.outcome === 'home') return m.homeScore > m.awayScore ? 'won' : 'lost';
-  if (bet.outcome === 'away') return m.awayScore > m.homeScore ? 'won' : 'lost';
+function evaluateBetOnMatch(bet, m) {
+  if (!m || m.status !== 'finished') return 'pending';
+  if (m.homeScore === null || m.awayScore === null) return 'pending';
+  const market = bet.market || '1x2';
+  if (market === '1x2') {
+    const out = bet.pick || bet.outcome;
+    if (out === 'draw') return m.homeScore === m.awayScore ? 'won' : 'lost';
+    if (out === 'home') return m.homeScore > m.awayScore ? 'won' : 'lost';
+    if (out === 'away') return m.awayScore > m.homeScore ? 'won' : 'lost';
+    return 'pending';
+  }
+  const overUnder = (value, line) => (bet.pick === 'over' ? value > line : value < line);
+  const total = m.homeScore + m.awayScore;
+  if (market === 'total_match') return overUnder(total, bet.line) ? 'won' : 'lost';
+  if (market === 'team_home') return overUnder(m.homeScore, bet.line) ? 'won' : 'lost';
+  if (market === 'team_away') return overUnder(m.awayScore, bet.line) ? 'won' : 'lost';
+  if (market === 'btts') {
+    const both = m.homeScore > 0 && m.awayScore > 0;
+    return (bet.pick === 'yes') === both ? 'won' : 'lost';
+  }
+  if (market === 'total_h1' || market === 'total_h2') {
+    const halves = matchHalfGoals(m);
+    const value = market === 'total_h1' ? halves.h1 : halves.h2;
+    if (value === null) return 'pending';
+    return overUnder(value, bet.line) ? 'won' : 'lost';
+  }
   return 'pending';
 }
 
-/* ---------- Оценка коэффициентов (виртуальная, не реальные ставки) ---------- */
-/* 1X2 из win-rate команд + нормализация и букмекерский маклер 8%.
-   Это оценочные коэффициенты для симуляции, не реальные объявления букмекера. */
+function betEvaluate(bet) {
+  const m = collectAllMatches().find((x) => x.id === bet.matchId)
+    || computeCachedDivisionMatches().find((x) => x.id === bet.matchId);
+  return evaluateBetOnMatch(bet, m);
+}
+
+/* ---------- Модель голов (Пуассон): оценка коэффициентов ---------- */
+/* Оценочные коэффициенты для виртуальной симуляции, не реальные линии букмекера.
+   Голы команд и таймов смотрятся по завершённым матчам (кэшированные дни + текущий). */
+
+const ODDS_MARGIN = 1.08; // 8% букмекерской маржи
+
+function oddsFromProb(p) {
+  if (!(p > 0)) return 99;
+  return Math.max(1.02, Math.round((1 / p / ODDS_MARGIN) * 100) / 100);
+}
+
+function poissonPmf(k, lambda) {
+  if (k < 0) return 0;
+  if (lambda <= 0) return k === 0 ? 1 : 0;
+  let logp = -lambda + k * Math.log(lambda);
+  for (let i = 2; i <= k; i++) logp -= Math.log(i);
+  return Math.exp(logp);
+}
+
+function poissonCdf(n, lambda) {
+  if (n < 0) return 0;
+  let sum = 0;
+  for (let k = 0; k <= n; k++) sum += poissonPmf(k, lambda);
+  return Math.min(1, sum);
+}
+
+function poissonOver(line, lambda) {
+  const need = Math.floor(line) + 1; // 4.5 -> нужно 5+
+  return Math.max(0, Math.min(1, 1 - poissonCdf(need - 1, lambda)));
+}
+
+function matchHalfGoals(m) {
+  const periods = periodSplits(m);
+  const h1 = periods[0] ? periods[0][0] + periods[0][1] : null;
+  const h2 = periods[1] ? periods[1][0] + periods[1][1] : null;
+  return { h1, h2 };
+}
+
+function teamGoalProfile(teamName, matches, excludeId) {
+  const prof = { games: 0, gf: 0, ga: 0, gf1: 0, gf2: 0, ga1: 0, ga2: 0, halfGames: 0 };
+  for (const m of matches) {
+    if (m.status !== 'finished') continue;
+    if (excludeId != null && m.id === excludeId) continue;
+    if (m.home !== teamName && m.away !== teamName) continue;
+    if (m.homeScore === null || m.awayScore === null) continue;
+    const isHome = m.home === teamName;
+    prof.games += 1;
+    prof.gf += isHome ? m.homeScore : m.awayScore;
+    prof.ga += isHome ? m.awayScore : m.homeScore;
+    const p = periodSplits(m);
+    if (p[0] && p[1]) {
+      prof.gf1 += isHome ? p[0][0] : p[0][1];
+      prof.ga1 += isHome ? p[0][1] : p[0][0];
+      prof.gf2 += isHome ? p[1][0] : p[1][1];
+      prof.ga2 += isHome ? p[1][1] : p[1][0];
+      prof.halfGames += 1;
+    }
+  }
+  return prof;
+}
+
+function leagueGoalBaseline(matches, excludeId) {
+  let goals = 0, p1 = 0, p2 = 0, games = 0, halfGames = 0;
+  for (const m of matches) {
+    if (m.status !== 'finished') continue;
+    if (excludeId != null && m.id === excludeId) continue;
+    if (m.homeScore === null || m.awayScore === null) continue;
+    games += 1;
+    goals += m.homeScore + m.awayScore;
+    const p = periodSplits(m);
+    if (p[0] && p[1]) {
+      p1 += p[0][0] + p[0][1];
+      p2 += p[1][0] + p[1][1];
+      halfGames += 1;
+    }
+  }
+  const avgPerTeam = games ? goals / (games * 2) : 2.6;
+  const halfTotal = p1 + p2;
+  const p1Share = halfTotal > 0 ? p1 / halfTotal : 0.5;
+  return { games, avgPerTeam, p1Share };
+}
+
+function goalsModel(homeName, awayName, matches, excludeId) {
+  const base = leagueGoalBaseline(matches, excludeId);
+  const lg = base.avgPerTeam > 0.2 ? base.avgPerTeam : 2.6;
+  const h = teamGoalProfile(homeName, matches, excludeId);
+  const a = teamGoalProfile(awayName, matches, excludeId);
+  // усадка к среднему: чем меньше матчей у команды, тем ближе к лиге
+  const shrink = (prof) => Math.min(1, prof.games / 4);
+  const hSh = shrink(h), aSh = shrink(a);
+  const ratio = (val, games) => (games && lg > 0 ? (val / games) / lg : 1);
+  const hAtt = 1 + hSh * (ratio(h.gf, h.games) - 1);
+  const hDef = 1 + hSh * (ratio(h.ga, h.games) - 1);
+  const aAtt = 1 + aSh * (ratio(a.gf, a.games) - 1);
+  const aDef = 1 + aSh * (ratio(a.ga, a.games) - 1);
+  const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x));
+  const lambdaHome = clamp(hAtt * aDef * lg, 0.3, 6);
+  const lambdaAway = clamp(aAtt * hDef * lg, 0.3, 6);
+
+  const shareOfP1 = (prof) => {
+    if (prof.halfGames < 2) return base.p1Share;
+    const total = prof.gf1 + prof.gf2 + prof.ga1 + prof.ga2;
+    return total ? (prof.gf1 + prof.ga1) / total : base.p1Share;
+  };
+  const p1Share = clamp(((shareOfP1(h) + shareOfP1(a)) / 2 + base.p1Share) / 2, 0.3, 0.7);
+  const lambdaTotal = lambdaHome + lambdaAway;
+  const lambda1 = lambdaTotal * p1Share;
+  const lambda2 = lambdaTotal * (1 - p1Share);
+
+  // исход и самый вероятный счёт через матрицу Пуассона
+  const MAX = 9;
+  let pHome = 0, pDraw = 0, pAway = 0;
+  let top = { home: 0, away: 0, p: 0 };
+  for (let i = 0; i <= MAX; i++) {
+    const pi = poissonPmf(i, lambdaHome);
+    for (let j = 0; j <= MAX; j++) {
+      const p = pi * poissonPmf(j, lambdaAway);
+      if (i > j) pHome += p; else if (i === j) pDraw += p; else pAway += p;
+      if (p > top.p) top = { home: i, away: j, p };
+    }
+  }
+  const sum = pHome + pDraw + pAway || 1;
+  pHome /= sum; pDraw /= sum; pAway /= sum;
+  top = { home: top.home, away: top.away, p: top.p / sum };
+
+  return {
+    lambdaHome, lambdaAway, lambdaTotal, lambda1, lambda2, p1Share,
+    pHome, pDraw, pAway, topScore: top, topProb: top.p,
+    games: base.games,
+  };
+}
 
 function estimateOdds(homeName, awayName, allMatches) {
-  const h = teamStats(homeName, allMatches);
-  const a = teamStats(awayName, allMatches);
-  let finished = 0, draws = 0;
-  for (const m of allMatches) {
-    if (m.status !== 'finished') continue;
-    if (m.homeScore === null || m.awayScore === null) continue;
-    finished += 1;
-    if (m.homeScore === m.awayScore) draws += 1;
+  const model = goalsModel(homeName, awayName, allMatches || []);
+  return {
+    home: oddsFromProb(model.pHome),
+    draw: oddsFromProb(model.pDraw),
+    away: oddsFromProb(model.pAway),
+  };
+}
+
+function buildGoalMarkets(model, homeName, awayName) {
+  const markets = [];
+  markets.push({
+    key: '1x2',
+    title: 'Исход матча (1X2)',
+    picks: [
+      { key: 'home', label: `П1 · ${homeName}`, prob: model.pHome, odds: oddsFromProb(model.pHome) },
+      { key: 'draw', label: 'Ничья', prob: model.pDraw, odds: oddsFromProb(model.pDraw) },
+      { key: 'away', label: `П2 · ${awayName}`, prob: model.pAway, odds: oddsFromProb(model.pAway) },
+    ],
+  });
+  const totalLines = [
+    { key: 'total_match', title: 'Тотал матча', lines: [3.5, 4.5, 5.5, 6.5], lambda: model.lambdaTotal },
+    { key: 'total_h1', title: 'Тотал 1-го тайма', lines: [1.5, 2.5, 3.5], lambda: model.lambda1 },
+    { key: 'total_h2', title: 'Тотал 2-го тайма', lines: [1.5, 2.5, 3.5], lambda: model.lambda2 },
+  ];
+  for (const group of totalLines) {
+    for (const line of group.lines) {
+      const pOver = poissonOver(line, group.lambda);
+      const pUnder = 1 - pOver;
+      markets.push({
+        key: group.key,
+        line,
+        title: `${group.title} ${line}`,
+        picks: [
+          { key: 'over', label: `ТБ ${line}`, prob: pOver, odds: oddsFromProb(pOver) },
+          { key: 'under', label: `ТМ ${line}`, prob: pUnder, odds: oddsFromProb(pUnder) },
+        ],
+      });
+    }
   }
-  const hBase = h.finished > 0 ? h.wins / h.finished : 0.30;
-  const aBase = a.finished > 0 ? a.wins / a.finished : 0.30;
-  // нижний порог 10% — без честных наблюдаемых ничьих ставим реалистичный минимум
-  const pDrawRaw = Math.max(0.10, finished > 0 ? draws / finished : 0.28);
-  const total = hBase + aBase + pDrawRaw;
-  const pHome = hBase / total;
-  const pAway = aBase / total;
-  const pDraw = pDrawRaw / total;
-  const margin = 1.08; // 8% букмекерского макляра
-  const odds = (p) => Math.max(1.10, Math.round((1 / p / margin) * 100) / 100);
-  return { home: odds(pHome), draw: odds(pDraw), away: odds(pAway) };
+  const pBtts = (1 - poissonPmf(0, model.lambdaHome)) * (1 - poissonPmf(0, model.lambdaAway));
+  markets.push({
+    key: 'btts',
+    title: 'Обе забьют',
+    picks: [
+      { key: 'yes', label: 'Да', prob: pBtts, odds: oddsFromProb(pBtts) },
+      { key: 'no', label: 'Нет', prob: 1 - pBtts, odds: oddsFromProb(1 - pBtts) },
+    ],
+  });
+  for (const side of [
+    { key: 'team_home', name: homeName, lambda: model.lambdaHome, short: '1' },
+    { key: 'team_away', name: awayName, lambda: model.lambdaAway, short: '2' },
+  ]) {
+    const line = 2.5;
+    const pOver = poissonOver(line, side.lambda);
+    markets.push({
+      key: side.key,
+      line,
+      title: `Индивидуальный тотал: ${side.name}`,
+      picks: [
+        { key: 'over', label: `ИТБ${side.short} ${line}`, prob: pOver, odds: oddsFromProb(pOver) },
+        { key: 'under', label: `ИТМ${side.short} ${line}`, prob: 1 - pOver, odds: oddsFromProb(1 - pOver) },
+      ],
+    });
+  }
+  return markets;
 }
 
 function evaluateWallet() {
@@ -640,6 +838,7 @@ function renderReport() {
 
   renderStandings(allMatches);
   renderRecommendation(allMatches, matches);
+  renderForecast(matches, allMatches);
   renderWallet(matches, allMatches);
   renderSimulation(allMatches);
   renderHistory();
@@ -778,6 +977,52 @@ function renderRecommendation(matches) {
   `;
 }
 
+function renderForecast(todayMatches, allMatches) {
+  if (!els.forecastBox) return;
+  const svg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke-linecap="round"/></svg>`;
+  const target = findNextMatch(todayMatches);
+  if (!target) {
+    els.forecastBox.innerHTML = `<h3>${svg}Прогноз на следующий матч</h3><div class="forecast-body forecast-empty">В расписании текущего дня нет предстоящих матчей — прогнозировать нечего.</div>`;
+    return;
+  }
+  const model = goalsModel(target.home, target.away, allMatches || todayMatches);
+  const outcomes = [
+    { key: 'home', label: target.home, p: model.pHome },
+    { key: 'draw', label: 'Ничья', p: model.pDraw },
+    { key: 'away', label: target.away, p: model.pAway },
+  ];
+  const best = outcomes.reduce((a, b) => (b.p > a.p ? b : a));
+  const pOver55 = poissonOver(5.5, model.lambdaTotal);
+  const totalPick = pOver55 >= 0.5
+    ? `ТБ 5.5 · ${Math.round(pOver55 * 100)}%`
+    : `ТМ 5.5 · ${Math.round((1 - pOver55) * 100)}%`;
+  const top = model.topScore;
+  els.forecastBox.innerHTML = `
+    <h3>${svg}Прогноз на следующий матч</h3>
+    <div class="forecast-body">
+      <div class="forecast-match"><b>${escapeHtml(target.home)} — ${escapeHtml(target.away)}</b><span>${escapeHtml(target.timeText || '—')}</span></div>
+      <div class="forecast-goals">
+        <div class="forecast-goal-tile"><b>${model.lambdaTotal.toFixed(1)}</b><span>голов за матч</span></div>
+        <div class="forecast-goal-tile"><b>${model.lambda1.toFixed(1)}</b><span>1-й тайм</span></div>
+        <div class="forecast-goal-tile"><b>${model.lambda2.toFixed(1)}</b><span>2-й тайм</span></div>
+      </div>
+      <div class="forecast-outcomes">
+        ${outcomes.map((o) => `
+          <div class="forecast-outcome${o.key === best.key ? ' best' : ''}">
+            <span class="forecast-outcome-label">${o.key === 'home' ? 'П1' : o.key === 'draw' ? 'X' : 'П2'} · ${escapeHtml(o.label)}</span>
+            <b>${Math.round(o.p * 100)}%</b>
+          </div>`).join('')}
+      </div>
+      <div class="forecast-lines">
+        <span>Прогноз исхода: <b>${best.key === 'home' ? 'победа ' + escapeHtml(target.home) : best.key === 'away' ? 'победа ' + escapeHtml(target.away) : 'ничья'}</b></span>
+        <span>Наиболее вероятный счёт: <b>${top.home}:${top.away}</b> (${Math.round(model.topProb * 100)}%)</span>
+        <span>Тотал 5.5: <b>${totalPick}</b></span>
+      </div>
+      <div class="rec-note">Прогноз по модели Пуассона на основе забитых и пропущенных голов команд (всего и по таймам) за загруженные матчи · ${model.games} завершённых матчей в выборке. Оценка, не гарантия результата.</div>
+    </div>
+  `;
+}
+
 function renderWallet(matches, allMatches) {
   const w = state.wallet;
   const scheduled = matches.filter((m) => m.status !== 'finished');
@@ -799,7 +1044,7 @@ function renderWallet(matches, allMatches) {
     </div>
     <div class="wallet-form">
       <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
-      <div class="wallet-odds" id="wallet-odds"></div>
+      <div class="market-list" id="wallet-odds" aria-label="Линия ставок"></div>
       <div class="wallet-stake-row">
         <input type="number" id="wallet-stake" min="10" step="10" value="100" aria-label="Ставка">
         <span class="wallet-payout" id="wallet-payout">выплата —</span>
@@ -818,44 +1063,48 @@ function renderWallet(matches, allMatches) {
   const payoutEl = document.getElementById('wallet-payout');
   const placeBtn = document.getElementById('wallet-place');
 
-  let selectedOutcome = null;
-  let currentOdds = null;
+  let selected = null;
 
   const selectedMatch = () => scheduled.find((m) => m.id === Number(matchSel.value));
 
   const updatePayout = () => {
     const stake = Number(stakeInput.value) || 0;
-    const odds = currentOdds && selectedOutcome ? currentOdds[selectedOutcome] : null;
+    const odds = selected ? selected.odds : null;
     payoutEl.textContent = odds && stake ? `выплата ${Math.round(stake * odds).toLocaleString('ru-RU')} ₽` : 'выплата —';
-    if (placeBtn) placeBtn.disabled = !selectedOutcome || !odds || stake < 10 || stake > w.balance;
+    if (placeBtn) placeBtn.disabled = !selected || !odds || stake < 10 || stake > w.balance;
   };
 
   const renderOdds = () => {
     const m = selectedMatch();
-    if (!m) { oddsBox.innerHTML = ''; payoutEl.textContent = 'выплата —'; return; }
-    currentOdds = estimateOdds(m.home, m.away, all);
-    const opts = [
-      { key: 'home', label: m.home, odds: currentOdds.home, isHome: true },
-      { key: 'draw', label: 'Ничья', odds: currentOdds.draw },
-      { key: 'away', label: m.away, odds: currentOdds.away, isHome: false },
-    ];
-    oddsBox.innerHTML = opts.map((o) => `
-      <button type="button" class="odds-chip" data-outcome="${o.key}" aria-pressed="false">
-        <span class="odds-label">${escapeHtml(o.label)}</span>
-        <span class="odds-value">${o.odds.toFixed(2)}</span>
-      </button>`).join('');
+    selected = null;
+    if (!m) { oddsBox.innerHTML = ''; updatePayout(); return; }
+    const model = goalsModel(m.home, m.away, all);
+    const markets = buildGoalMarkets(model, m.home, m.away);
+    oddsBox.innerHTML = markets.map((mk, mi) => `
+      <div class="market-block">
+        <div class="market-title">${escapeHtml(mk.title)}</div>
+        <div class="market-picks${mk.picks.length === 3 ? ' three' : ''}">
+          ${mk.picks.map((p, pi) => `
+            <button type="button" class="odds-chip" data-mi="${mi}" data-pi="${pi}" aria-pressed="false" title="${escapeAttr(`${mk.title} · ${p.label}`)}">
+              <span class="odds-label">${escapeHtml(p.label)}</span>
+              <span class="odds-value">${p.odds.toFixed(2)}</span>
+            </button>`).join('')}
+        </div>
+      </div>`).join('');
     oddsBox.querySelectorAll('.odds-chip').forEach((chip) => {
       chip.addEventListener('click', () => {
         oddsBox.querySelectorAll('.odds-chip').forEach((c) => c.setAttribute('aria-pressed', 'false'));
         chip.setAttribute('aria-pressed', 'true');
-        selectedOutcome = chip.dataset.outcome;
+        const mk = markets[Number(chip.dataset.mi)];
+        const pk = mk.picks[Number(chip.dataset.pi)];
+        selected = { market: mk.key, line: mk.line, pick: pk.key, odds: pk.odds, label: `${mk.title} · ${pk.label}` };
         updatePayout();
       });
     });
     updatePayout();
   };
 
-  if (matchSel) matchSel.addEventListener('change', () => { selectedOutcome = null; renderOdds(); });
+  if (matchSel) matchSel.addEventListener('change', () => { selected = null; renderOdds(); });
   if (stakeInput) stakeInput.addEventListener('input', updatePayout);
   renderOdds();
 
@@ -863,11 +1112,16 @@ function renderWallet(matches, allMatches) {
     placeBtn.addEventListener('click', () => {
       const matchId = Number(matchSel.value);
       const stake = Number(stakeInput.value);
-      const odds = currentOdds ? currentOdds[selectedOutcome] : null;
-      if (!matchId || !selectedOutcome || !odds) return;
+      if (!matchId || !selected) return;
+      const odds = selected.odds;
       if (!stake || stake < 10 || stake > w.balance) return;
       w.balance -= stake;
-      w.bets.push({ id: Date.now(), matchId, outcome: selectedOutcome, stake, odds, status: 'pending', payout: 0 });
+      w.bets.push({
+        id: Date.now(), matchId,
+        market: selected.market, line: selected.line, pick: selected.pick,
+        outcome: selected.market === '1x2' ? selected.pick : undefined,
+        stake, odds, status: 'pending', payout: 0,
+      });
       saveWallet();
       renderReport();
     });
@@ -880,23 +1134,103 @@ function renderWallet(matches, allMatches) {
   }
 }
 
+function simulateGoalMarkets(matches) {
+  const finished = matches.filter((m) => m.status === 'finished' && m.homeScore !== null && m.awayScore !== null);
+  if (finished.length < 2) return null;
+  const defs = [
+    { key: 'total_match', line: 5.5, title: 'Тотал матча 5.5' },
+    { key: 'total_h1', line: 2.5, title: 'Тотал 1-го тайма 2.5' },
+    { key: 'total_h2', line: 2.5, title: 'Тотал 2-го тайма 2.5' },
+    { key: 'btts', title: 'Обе забьют' },
+  ];
+  const stake = 100;
+  const rows = defs.map((d) => ({ ...d, bets: 0, wins: 0, pl: 0 }));
+  for (const m of finished) {
+    const model = goalsModel(m.home, m.away, matches, m.id);
+    const markets = buildGoalMarkets(model, m.home, m.away);
+    for (const row of rows) {
+      const mk = row.key === 'btts'
+        ? markets.find((x) => x.key === 'btts')
+        : markets.find((x) => x.key === row.key && x.line === row.line);
+      if (!mk) continue;
+      const pick = mk.picks.reduce((a, b) => (b.prob > a.prob ? b : a));
+      const bet = { market: mk.key, line: mk.line, pick: pick.key, odds: pick.odds };
+      const res = evaluateBetOnMatch(bet, m);
+      if (res === 'pending') continue;
+      row.bets += 1;
+      if (res === 'won') { row.wins += 1; row.pl += stake * pick.odds - stake; }
+      else row.pl -= stake;
+    }
+  }
+  const totalBets = rows.reduce((a, r) => a + r.bets, 0);
+  if (!totalBets) return null;
+  for (const r of rows) r.roi = r.bets ? Math.round((r.pl / (r.bets * stake)) * 100) : 0;
+  return { rows, totalBets, totalPl: rows.reduce((a, r) => a + r.pl, 0) };
+}
+
 function renderSimulation(matches) {
   const sim = simulateHistory(state.activeDivision, matches);
+  const goalsSim = simulateGoalMarkets(matches);
   const svg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 19V9l6 6 4-5 6 6" stroke-linecap="round" stroke-linejoin="round"/><path d="M16 9h4v4" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-  if (!sim) {
+  if (!sim && !goalsSim) {
     els.simulationBox.innerHTML = `<h3>${svg}Симуляция истории</h3><div class="simulation-body">Нет завершённых матчей для симуляции.</div>`;
     return;
   }
-  const svgPayout = sim.pl >= 0 ? 'var(--accent)' : 'var(--live)';
+  const simBlock = sim ? `
+      <div>Симуляция завершенных матчей: <b>${sim.matches}</b></div>
+      <div>Сделок: <b>${sim.bets}</b> · выигрыш: <b>${sim.wins}</b> (${sim.bets ? Math.round((sim.wins / sim.bets) * 100) : 0}%)</div>
+      <div class="sim-outcome" style="color:${sim.pl >= 0 ? 'var(--accent)' : 'var(--live)'}">Итоговый результат (1X2): ${sim.pl >= 0 ? '+' : ''}${sim.pl} ₽</div>
+      <div class="sim-note">Иллюстративный прогон включений, если ставить 100 ₽ на фаворита, вычисленного по итогам дивизиона. С учётом итогов — не прогноз.</div>
+  ` : '';
+  const goalsBlock = goalsSim ? `
+      <div class="sim-goals">
+        <div class="sim-goals-title">Ставки на голы · модель Пуассона</div>
+        <table class="sim-table">
+          <thead><tr><th>Рынок</th><th>Ставок</th><th>Выигр.</th><th>Итог</th></tr></thead>
+          <tbody>
+            ${goalsSim.rows.map((r) => `
+              <tr>
+                <td>${escapeHtml(r.title)}</td>
+                <td>${r.bets}</td>
+                <td>${r.wins}${r.bets ? ` (${Math.round((r.wins / r.bets) * 100)}%)` : ''}</td>
+                <td class="${r.pl >= 0 ? 'sim-plus' : 'sim-minus'}">${r.pl >= 0 ? '+' : ''}${Math.round(r.pl)} ₽ <span class="sim-roi">${r.roi >= 0 ? '+' : ''}${r.roi}%</span></td>
+              </tr>`).join('')}
+            <tr class="sim-total-row">
+              <td>Всего</td>
+              <td>${goalsSim.totalBets}</td>
+              <td>—</td>
+              <td class="${goalsSim.totalPl >= 0 ? 'sim-plus' : 'sim-minus'}">${goalsSim.totalPl >= 0 ? '+' : ''}${Math.round(goalsSim.totalPl)} ₽</td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="sim-note">На каждый матч — 100 ₽ на сторону, которую модель считает вероятнее; статистика команд берётся без учёта самого оцениваемого матча. Коэффициенты оценочные (маржа 8%), это не реальные линии и не прогноз.</div>
+      </div>
+  ` : '';
   els.simulationBox.innerHTML = `
     <h3>${svg}Симуляция истории</h3>
     <div class="simulation-body">
-      <div>Симуляция завершенных матчей: <b>${sim.matches}</b></div>
-      <div>Сделок: <b>${sim.bets}</b> · выигрыш: <b>${sim.wins}</b> (${sim.bets ? Math.round((sim.wins / sim.bets) * 100) : 0}%)</div>
-      <div class="sim-outcome" style="color:${svgPayout}">Итоговый результат: ${sim.pl >= 0 ? '+' : ''}${sim.pl} ₽</div>
-      <div class="sim-note">Иллюстративный прогон включений, если ставить 100 ₽ на фаворита, вычисленного по итогам дивизиона. С учётом итогов — не прогноз. Исторических данных за прошлые дни нет.</div>
+      ${simBlock}
+      ${goalsBlock}
     </div>
   `;
+}
+
+function describeBet(b, m) {
+  const home = m ? m.home : 'Хозяева';
+  const away = m ? m.away : 'Гости';
+  const market = b.market || '1x2';
+  if (market === '1x2') {
+    const out = b.pick || b.outcome;
+    return out === 'home' ? home : out === 'away' ? away : 'Ничья';
+  }
+  const side = b.pick === 'over' ? 'ТБ' : 'ТМ';
+  if (market === 'total_match') return `Тотал матча ${side} ${b.line}`;
+  if (market === 'total_h1') return `Тотал 1-го тайма ${side} ${b.line}`;
+  if (market === 'total_h2') return `Тотал 2-го тайма ${side} ${b.line}`;
+  if (market === 'team_home') return `Индивидуальный тотал хозяев ${side} ${b.line}`;
+  if (market === 'team_away') return `Индивидуальный тотал гостей ${side} ${b.line}`;
+  if (market === 'btts') return `Обе забьют: ${b.pick === 'yes' ? 'да' : 'нет'}`;
+  return b.pick || b.outcome || '—';
 }
 
 function renderHistory() {
@@ -905,13 +1239,12 @@ function renderHistory() {
   const totalStake = state.wallet.bets.reduce((a, b) => a + b.stake, 0);
   const totalWon = state.wallet.bets.filter((b) => b.status === 'won').reduce((a, b) => a + b.payout - b.stake, 0);
   const losses = state.wallet.bets.filter((b) => b.status === 'lost').reduce((a, b) => a + b.stake, 0);
-  const wins = state.wallet.bets.filter((b) => b.status === 'won').length;
 
   const rows = history.map((b) => {
     const m = collectAllMatches().find((x) => x.id === b.matchId)
       || computeCachedDivisionMatches().find((x) => x.id === b.matchId);
     const mLabel = m ? `${escapeHtml(m.home)} vs ${escapeHtml(m.away)}` : `матч #${b.matchId}`;
-    const outcomeLabel = b.outcome === 'home' ? (m ? m.home : 'Хозяева') : b.outcome === 'away' ? (m ? m.away : 'Гости') : 'Ничья';
+    const outcomeLabel = describeBet(b, m);
     const statusText = b.status === 'won' ? 'выигрыш' : b.status === 'lost' ? 'проигрыш' : 'ожидание';
     const statusClass = b.status === 'won' ? 'won' : b.status === 'lost' ? 'lost' : 'pending';
     const payout = b.status === 'won' ? `+${Math.round(b.payout - b.stake)} ₽` : b.status === 'lost' ? `−${b.stake} ₽` : '—';

@@ -938,6 +938,23 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 .wallet-form select { flex: 1; min-width: 130px; }
 .wallet-form input[type="number"] { width: 92px; }
 .wallet-form .btn { cursor: pointer; }
+.market-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  max-height: 330px;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+.market-block { display: flex; flex-direction: column; gap: 5px; }
+.market-title { font-size: 0.7rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); }
+.market-picks { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.market-picks.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.market-picks .odds-chip { flex-direction: row; align-items: center; justify-content: space-between; gap: 6px; padding: 6px 8px; min-width: 0; }
+.market-picks .odds-value { font-size: 0.92rem; flex-shrink: 0; }
 .wallet-odds { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; width: 100%; }
 .odds-chip {
   display: flex;
@@ -1014,6 +1031,33 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 .simulation-body { font-size: 0.85rem; line-height: 1.5; }
 .simulation-body .sim-outcome { font-weight: 700; }
 .simulation-body .sim-note { font-size: 0.74rem; color: var(--text-dim); margin-top: 6px; }
+.sim-goals { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+.sim-goals-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-dim); margin-bottom: 6px; }
+.sim-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; font-variant-numeric: tabular-nums; }
+.sim-table th { text-align: left; font-weight: 600; color: var(--text-dim); padding: 4px 4px 4px 0; border-bottom: 1px solid var(--line); }
+.sim-table td { padding: 5px 4px 5px 0; border-bottom: 1px solid rgba(255, 255, 255, 0.045); }
+.sim-table th:not(:first-child), .sim-table td:not(:first-child) { text-align: right; padding-right: 0; padding-left: 6px; }
+.sim-table .sim-plus { color: var(--accent); font-weight: 700; white-space: nowrap; }
+.sim-table .sim-minus { color: var(--live); font-weight: 700; white-space: nowrap; }
+.sim-roi { font-weight: 600; opacity: 0.85; }
+.sim-total-row td { border-bottom: none; font-weight: 700; }
+.forecast-body { font-size: 0.86rem; line-height: 1.45; }
+.forecast-empty { color: var(--text-dim); }
+.forecast-match { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 10px; }
+.forecast-match b { font-size: 0.95rem; }
+.forecast-match span { color: var(--text-dim); font-size: 0.78rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.forecast-goals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 10px; }
+.forecast-goal-tile { display: flex; flex-direction: column; gap: 2px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg-elev); }
+.forecast-goal-tile b { font-size: 1.15rem; font-weight: 800; color: var(--accent); font-variant-numeric: tabular-nums; }
+.forecast-goal-tile span { font-size: 0.68rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.05em; }
+.forecast-outcomes { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+.forecast-outcome { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-elev); font-size: 0.8rem; }
+.forecast-outcome-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.forecast-outcome b { font-variant-numeric: tabular-nums; }
+.forecast-outcome.best { border-color: var(--accent); background: var(--accent-soft); }
+.forecast-outcome.best b { color: var(--accent); }
+.forecast-lines { display: flex; flex-direction: column; gap: 3px; font-size: 0.8rem; }
+.forecast-lines b { font-variant-numeric: tabular-nums; }
 
 @media (max-width: 900px) {
   .report-grid { grid-template-columns: 1fr; }

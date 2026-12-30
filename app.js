@@ -1451,10 +1451,10 @@ function collectUpcomingExpressCandidates() {
   return list;
 }
 
-function pickExpressLeg(match, divMatches) {
-  const baselines = computeMarketBaselines(divMatches);
+function pickExpressLeg(match, divMatches, baselines, minEdge = 2) {
+  const baseStats = baselines || computeMarketBaselines(divMatches);
   const model = goalsModel(match.home, match.away, divMatches, match.id);
-  const markets = buildGoalMarkets(model, match.home, match.away, baselines);
+  const markets = buildGoalMarkets(model, match.home, match.away, baseStats);
   const isOverPick = (mk, pk) => (mk.key === 'btts' ? pk.key === 'yes' : pk.key === 'over');
   const lineOk = (mk) => (mk.key === 'total_match' ? mk.line >= 4.5 && mk.line <= 5.5 : mk.key === 'total_h2' ? mk.line >= 2.5 : true);
   const pickFrom = (keys) => {
@@ -1466,51 +1466,53 @@ function pickExpressLeg(match, divMatches) {
         if (pk.prob < 0.55 || pk.prob > 0.9) continue;
         if (pk.odds < 1.18 || pk.odds > 1.9) continue;
         const edgePp = pk.edge ? pk.edge.pp : null;
-        const score = (edgePp == null ? 0 : edgePp) + (pk.prob - 0.55) * 40 - Math.abs(pk.odds - 1.45) * 5;
+        if (edgePp == null || edgePp < minEdge) continue;
+        const score = edgePp + (pk.prob - 0.55) * 40 - Math.abs(pk.odds - 1.45) * 5;
         if (!best || score > best.score) best = { mk, pk, score, edgePp };
       }
     }
     return best;
   };
-  const primary = pickFrom(new Set(['total_match']));
-  if (primary) return primary;
-  const secondary = pickFrom(new Set(['total_match', 'total_h2', 'btts']));
-  if (secondary) return secondary;
-  let fallback = null;
-  for (const mk of markets) {
-    if ((mk.key !== 'total_match' && mk.key !== 'total_h2' && mk.key !== 'btts') || !lineOk(mk)) continue;
-    for (const pk of mk.picks) {
-      if (!isOverPick(mk, pk)) continue;
-      if (pk.prob < 0.5 || pk.prob > 0.95) continue;
-      if (pk.odds < 1.1 || pk.odds > 2.3) continue;
-      const score = pk.prob - Math.abs(pk.odds - 1.45) / 20;
-      if (!fallback || score > fallback.score) fallback = { mk, pk, score, edgePp: pk.edge ? pk.edge.pp : null };
-    }
-  }
-  return fallback;
+  return pickFrom(new Set(['total_match'])) || pickFrom(new Set(['total_match', 'total_h2', 'btts']));
 }
 
 function renderExpress() {
   const boxes = [els.expressBox, els.expressBoxReport].filter(Boolean);
   if (!boxes.length) return;
   const upcoming = collectUpcomingExpressCandidates();
-  const hide = () => {
-    for (const b of boxes) {
-      if (b._html) b.innerHTML = '';
-      b._html = '';
-      b.hidden = true;
+  const ctx = new Map();
+  const getCtx = (divKey) => {
+    if (!ctx.has(divKey)) {
+      const hist = collectDivisionMatchesAllDates(divKey);
+      ctx.set(divKey, { hist, baselines: computeMarketBaselines(hist) });
+    }
+    return ctx.get(divKey);
+  };
+  const chosen = [];
+  for (const x of upcoming) {
+    if (chosen.some((c) => c.divKey === x.divKey)) continue;
+    const c = getCtx(x.divKey);
+    const leg = pickExpressLeg(x.m, c.hist, c.baselines, 2);
+    if (leg) chosen.push({ ...x, leg });
+    if (chosen.length === 2) break;
+  }
+  const showNotice = () => {
+    const body = `
+      <div class="express-empty">Экспресса с положительным перевесом на ближайшие матчи нет.</div>
+      <div class="express-note">В экспресс попадают только рынки с перевесом ≥ +2 п.п. к средней частоте рынка по дивизиону. Не ставим ради ставки.</div>`;
+    const matchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс дня · 2 дивизиона</h2><span>2 ближайших матча</span></div>${body}`;
+    const reportHtml = `<h3>${svgExpress()}Экспресс дня · 2 дивизиона</h3>${body}`;
+    if (els.expressBox) {
+      if (els.expressBox._html !== matchesHtml) { els.expressBox.innerHTML = matchesHtml; els.expressBox._html = matchesHtml; }
+      els.expressBox.hidden = state.view !== 'matches';
+    }
+    if (els.expressBoxReport) {
+      if (els.expressBoxReport._html !== reportHtml) { els.expressBoxReport.innerHTML = reportHtml; els.expressBoxReport._html = reportHtml; }
+      els.expressBoxReport.hidden = false;
     }
   };
-  if (upcoming.length < 2) { hide(); return; }
-  const first = upcoming[0];
-  const second = upcoming.find((x) => x.divKey !== first.divKey);
-  if (!second) { hide(); return; }
-  const legs = [first, second].map((x) => {
-    const hist = collectDivisionMatchesAllDates(x.divKey);
-    return { ...x, leg: pickExpressLeg(x.m, hist) };
-  });
-  if (legs.some((x) => !x.leg)) { hide(); return; }
-  const [t1, t2] = legs;
+  if (chosen.length < 2) { showNotice(); return; }
+  const [t1, t2] = chosen;
   const p1 = t1.leg.pk.prob, p2 = t2.leg.pk.prob;
   const o1 = t1.leg.pk.odds, o2 = t2.leg.pk.odds;
   const combP = p1 * p2;
@@ -1535,8 +1537,8 @@ function renderExpress() {
       <span>Кэф* <b>${combOdds.toFixed(2)}</b></span>
       <span>fair <b class="express-fair">${fairComb.toFixed(2)}</b></span>
     </div>
-    <div class="express-note">Оценка модели с маржой 8%, не реальная линия БК. Для перевеса итог должен быть выше fair ≈ ${fairComb.toFixed(2)}; ставить только если реальный кэф выше.</div>`;
-  const bodyMatchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс дня · 2 дивизиона</h2><span>2 ближайших матча · ${escapeHtml(t1.divName)} + ${escapeHtml(t2.divName)}</span></div>${body}`;
+    <div class="express-note">Оба плеча с перевесом ≥ +2 п.п. Оценка модели с маржой 8%, не реальная линия БК. Для перевеса итог должен быть выше fair ≈ ${fairComb.toFixed(2)}; ставить только если реальный кэф выше.</div>`;
+  const bodyMatchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс дня · 2 дивизиона</h2><span>Ближайшие матчи с перевесом · ${escapeHtml(t1.divName)} + ${escapeHtml(t2.divName)}</span></div>${body}`;
   const reportHtml = `<h3>${svgExpress()}Экспресс дня · 2 дивизиона</h3>${body}`;
   if (els.expressBox) {
     if (els.expressBox._html !== bodyMatchesHtml) { els.expressBox.innerHTML = bodyMatchesHtml; els.expressBox._html = bodyMatchesHtml; }

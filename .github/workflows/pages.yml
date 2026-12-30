@@ -39,6 +39,9 @@ jobs:
           restore-keys: |
             snapshot-${{ steps.date.outputs.date }}
 
+      - name: Restore committed team history
+        run: git checkout -- data/history.json
+
       - name: Build snapshot (only new/changed matches)
         run: |
           node build-snapshot.mjs --date "${{ steps.date.outputs.date }}" --out-dir data --concurrency 4

@@ -2260,6 +2260,8 @@ function bindFilters() {
   if (els.matchPeriod) {
     els.matchPeriod.addEventListener('change', () => {
       state.matchPeriod = els.matchPeriod.value;
+      renderTabs();
+      renderSummary();
       renderMatches();
     });
   }
@@ -2676,11 +2678,16 @@ function collectAllMatches() {
   return all;
 }
 
+function matchGoalCount(m) {
+  if (m && m.homeScore != null && m.awayScore != null) return Number(m.homeScore) + Number(m.awayScore);
+  return m && Array.isArray(m.goals) ? m.goals.length : 0;
+}
+
 function renderSummary() {
-  const all = collectAllMatches();
+  const all = collectPeriodAllMatches();
   const finished = all.filter((m) => m.status === 'finished').length;
   const live = all.filter((m) => m.status === 'live').length;
-  const goals = all.reduce((acc, m) => acc + ((m.status === 'finished' || m.status === 'live') && m.goals ? m.goals.length : 0), 0);
+  const goals = all.reduce((acc, m) => acc + ((m.status === 'finished' || m.status === 'live') ? matchGoalCount(m) : 0), 0);
   const loaded = all.filter((m) => m.loaded).length;
 
   const setText = (el, val) => { const s = String(val); if (el && el.textContent !== s) el.textContent = s; };
@@ -2697,8 +2704,7 @@ function renderTabs() {
   const tabsScroll = els.tabs.scrollLeft;
   els.tabs.innerHTML = '';
   for (const div of CONFIG.divisions) {
-    const entry = state.divisions.get(div.key);
-    const count = entry ? entry.matches.length : 0;
+    const count = collectPeriodMatchesForDivision(div.key).length;
     const btn = document.createElement('button');
     btn.className = 'tab' + (state.activeDivision === div.key ? ' active' : '');
     btn.innerHTML = `<span>${div.name}</span><span class="tab-count">${count}</span>`;
@@ -2736,8 +2742,8 @@ function filteredMatches(matches) {
   return list;
 }
 
-function collectPeriodMatchesForActive() {
-  const current = (state.divisions.get(state.activeDivision) || { matches: [] }).matches;
+function collectPeriodMatchesForDivision(key) {
+  const current = (state.divisions.get(key) || { matches: [] }).matches;
   if (state.matchPeriod === 'day') return current;
   const currentIds = new Set(current.map((m) => m.id));
   const end = state.date;
@@ -2753,10 +2759,20 @@ function collectPeriodMatchesForActive() {
     out.push({ ...m, day });
   };
   for (const m of current) add(m, state.date);
-  for (const m of collectDivisionMatchesAllDates(state.activeDivision)) {
+  for (const m of collectDivisionMatchesAllDates(key)) {
     add(m, m.day || (currentIds.has(m.id) ? state.date : null));
   }
   return out;
+}
+
+function collectPeriodMatchesForActive() {
+  return collectPeriodMatchesForDivision(state.activeDivision);
+}
+
+function collectPeriodAllMatches() {
+  const all = [];
+  for (const div of CONFIG.divisions) all.push(...collectPeriodMatchesForDivision(div.key));
+  return all;
 }
 
 function sortedMatches(list) {

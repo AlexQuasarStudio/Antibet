@@ -81,6 +81,60 @@
     };
   }
 
+
+  function shiftIsoDay(day, delta) {
+    const d = new Date(`${day}T00:00:00Z`);
+    if (Number.isNaN(d.getTime())) return day;
+    d.setUTCDate(d.getUTCDate() + delta);
+    return d.toISOString().slice(0, 10);
+  }
+
+  function aggregatePeriods(matches, sport) {
+    const list = (matches || []).filter((m) => m && m.homeScore != null && m.awayScore != null && m.day);
+    const days = [...new Set(list.map((m) => m.day))].sort();
+    const asOf = days.length ? days[days.length - 1] : null;
+    const windows = {
+      day: { label: 'День', start: asOf, end: asOf },
+      week: { label: 'Неделя', start: asOf ? shiftIsoDay(asOf, -6) : null, end: asOf },
+      month: { label: 'Месяц', start: asOf ? shiftIsoDay(asOf, -29) : null, end: asOf },
+      all_time: { label: 'Всё время', start: null, end: asOf },
+    };
+    const periods = {};
+    for (const [key, w] of Object.entries(windows)) {
+      const sub = !asOf ? [] : list.filter((m) => m.day <= w.end && (!w.start || m.day >= w.start));
+      periods[key] = { label: w.label, start_day: w.start, end_day: w.end, ...summarize(sub, sport) };
+    }
+    return {
+      as_of_day: asOf,
+      timezone: 'Europe/Moscow',
+      definitions: {
+        day: 'последний игровой день в данных (as_of_day)',
+        week: '7 дней включая as_of_day',
+        month: '30 дней включая as_of_day',
+        all_time: 'вся запечённая и локально добранная история',
+      },
+      periods,
+    };
+  }
+
+  function buildAggregates(matches, sport, divisions) {
+    const all = aggregatePeriods(matches, sport);
+    const byDivision = {};
+    for (const div of divisions) {
+      const sub = (matches || []).filter((m) => m && m.division === div);
+      const agg = aggregatePeriods(sub, sport);
+      byDivision[div] = { division: div, periods: agg.periods };
+    }
+    return {
+      sport,
+      as_of_day: all.as_of_day,
+      timezone: all.timezone,
+      definitions: all.definitions,
+      periods: all.periods,
+      by_division: byDivision,
+    };
+  }
+
   function describeMatch(m) {
     const out = {
       id: m.id, division: m.division, day: m.day, home: m.home, away: m.away,
@@ -150,6 +204,12 @@
         'Найди перекосы между линией БК и историческими вероятностями, оцени устойчивость по дивизионам и периодам.',
         'Предложи формулы и фильтры для стратегий; учитывай маржу и риск, не выдавай историческую частоту за гарантию.',
       ],
+      aggregates: {
+        generated_for: 'GPT-6.3 Astra',
+        note: 'Готовые агрегаты: не нужно пересчитывать проценты и средние — значения уже посчитаны по периодам и дивизионам.',
+        football: buildAggregates(fb.matches, 'football', ['a', 'b', 'd', 'e']),
+        hockey: buildAggregates(hk.matches, 'hockey', ['rhl_c1', 'rhl_c2', 'rhl_c3', 'rhl_w1', 'rhl_w2', 'rhl_e1', 'rhl_e2']),
+      },
       summaries: {
         football: summarize(fb.matches, 'football'),
         hockey: summarize(hk.matches, 'hockey'),

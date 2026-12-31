@@ -44,9 +44,9 @@
     summaryLive: $('#hk-sum-live'),
     summaryGoals: $('#hk-sum-goals'),
     updateText: $('#hk-update-text'),
-    datePicker: $('#hk-date-picker'),
-    refresh: $('#hk-refresh-btn'),
-    loadNote: $('#hk-load-note'),
+    datePicker: $('#date-picker'),
+    refresh: $('#refresh-btn'),
+    loadNote: null,
     intro: $('#hk-intro'),
     statusLine: $('#hk-status-line'),
     teamFilter: $('#hk-team-filter'),
@@ -70,6 +70,7 @@
     active: 'rhl_c1',
     view: 'matches',
     featurePeriod: 'day',
+    footballDate: null,
     status: 'all',
     team: 'all',
     sortFresh: true,
@@ -78,6 +79,8 @@
     detailQueue: [],
     detailQueued: new Set(),
     detailsBusy: false,
+    pendingBake: [],
+    bakeTimer: null,
     timer: null,
     renderScheduled: false,
     lastUpdate: null,
@@ -140,6 +143,15 @@
       status: 'finished', loaded: false, source: 'extra',
     };
   }
+  function flushBake() {
+    state.bakeTimer = null;
+    const chunk = state.pendingBake.splice(0);
+    if (!chunk.length) return;
+    fetch('/api/history/remember', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sport: 'hockey', matches: chunk }),
+    }).catch(() => {});
+  }
   function rememberFinished(m) {
     if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) return false;
     if (state.bakedIds.has(m.id)) return false;
@@ -149,6 +161,8 @@
     const existing = state.history.find((x) => x.id === m.id);
     if (!existing) state.history.push(rec);
     saveExtra();
+    state.pendingBake.push(rec);
+    if (!state.bakeTimer) state.bakeTimer = setTimeout(flushBake, 500);
     return true;
   }
 
@@ -260,6 +274,34 @@
   async function loadDay(day, opts = {}) {
     const silent = !!opts.silent;
     if (!state.historyLoaded) await loadHistory();
+    const historyDay = new Map();
+    for (const div of DIVISIONS) {
+      const byId = new Map();
+      for (const hm of state.history) {
+        if (!hm || hm.division !== div.key || hm.day !== day) continue;
+        byId.set(hm.id, normalizedHistoryMatch(hm));
+      }
+      historyDay.set(div.key, [...byId.values()]);
+    }
+    const historyCount = [...historyDay.values()].reduce((a, b) => a + b.length, 0);
+    const covered = !!(state.bakedLastDay && day <= state.bakedLastDay && historyCount > 0);
+
+    if (covered) {
+      state.day = historyDay;
+      state.apiLive = false;
+      state.snapshot = null;
+      state.lastUpdate = new Date();
+      renderTabs(); refreshTeamOptions(); render();
+      renderUpdateLine(); updateIntro();
+      return;
+    }
+
+    if (historyCount > 0) {
+      state.day = historyDay;
+      if (!silent) { renderTabs(); refreshTeamOptions(); render(); }
+      else { renderTabs(); render(); }
+    }
+
     let feed = null;
     let apiWorked = false;
     try {
@@ -269,8 +311,7 @@
         if (data && typeof data === 'object') {
           const hasHockey = DIVISIONS.some((d) => Array.isArray(data[d.key]));
           if (hasHockey || (data._meta && data._meta.divisions && data._meta.divisions.some((k) => DIV_BY_KEY.has(k)))) {
-            feed = data;
-            apiWorked = true;
+            feed = data; apiWorked = true;
           }
         }
       }
@@ -285,18 +326,14 @@
     }
     state.apiLive = apiWorked && !(feed && feed._meta && feed._meta.snapshot);
     state.snapshot = feed && feed._meta ? feed._meta : null;
-    const map = new Map();
+    const map = new Map(historyDay);
     for (const div of DIVISIONS) {
-      const byId = new Map();
+      const byId = new Map((map.get(div.key) || []).map((m) => [m.id, m]));
       const rawList = feed && Array.isArray(feed[div.key]) ? feed[div.key] : [];
       for (const raw of rawList) {
         const m = normalizeFeedMatch(raw, div.key, day);
         byId.set(m.id, m);
         if (m.status === 'finished' && m.homeScore != null && m.awayScore != null) rememberFinished(m);
-      }
-      for (const hm of state.history) {
-        if (!hm || hm.division !== div.key || hm.day !== day || byId.has(hm.id)) continue;
-        byId.set(hm.id, normalizedHistoryMatch(hm));
       }
       map.set(div.key, [...byId.values()]);
     }
@@ -813,8 +850,15 @@
     el.statusChips.forEach((b) => b.addEventListener('click', () => { state.status = b.dataset.hkStatus; el.statusChips.forEach((x) => x.classList.toggle('active', x === b)); render(); }));
     el.teamFilter.addEventListener('change', () => { state.team = el.teamFilter.value; render(); });
     el.sortToggle.addEventListener('click', () => { state.sortFresh = !state.sortFresh; el.sortToggle.textContent = state.sortFresh ? 'Сначала свежие' : 'Сначала старые'; render(); });
-    el.datePicker.addEventListener('change', () => { state.date = el.datePicker.value || moscowDate(); loadDay(state.date); });
-    el.refresh.addEventListener('click', () => loadDay(state.date));
+    if (el.datePicker) el.datePicker.addEventListener('change', () => {
+      if (!document.body.classList.contains('hockey-mode')) return;
+      state.date = el.datePicker.value || moscowDate();
+      loadDay(state.date);
+    });
+    if (el.refresh) el.refresh.addEventListener('click', () => {
+      if (!document.body.classList.contains('hockey-mode')) return;
+      loadDay(state.date);
+    });
     el.featureTables.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-hk-feature-period]');
       if (!btn) return;
@@ -827,7 +871,14 @@
 
   function setSport(sport) {
     const hockey = sport === 'hockey';
+    const wasHockey = document.body.classList.contains('hockey-mode');
+    if (hockey && !wasHockey && el.datePicker) state.footballDate = el.datePicker.value;
     document.body.classList.toggle('hockey-mode', hockey);
+    if (hockey) {
+      if (el.datePicker) el.datePicker.value = state.date || moscowDate();
+    } else if (el.datePicker) {
+      if (state.footballDate) el.datePicker.value = state.footballDate;
+    }
     document.querySelectorAll('.sport-tab').forEach((b) => { const active = b.dataset.sport === sport; b.classList.toggle('active', active); b.setAttribute('aria-selected', active ? 'true' : 'false'); });
     const footballView = document.getElementById('football-view');
     if (footballView) footballView.hidden = hockey;

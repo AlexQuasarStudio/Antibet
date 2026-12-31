@@ -400,6 +400,49 @@ async function route(req, res) {
       return;
     }
 
+    if (endpoint === 'history' && param === 'remember') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { error: 'POST required' });
+        return;
+      }
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; if (body.length > 2_000_000) req.destroy(); });
+      req.on('end', () => {
+        try {
+          const payload = JSON.parse(body || '{}');
+          const sport = payload.sport === 'hockey' ? 'hockey' : 'football';
+          const file = path.join(ROOT, 'data', sport === 'hockey' ? 'hockey-history.json' : 'history.json');
+          let current = null;
+          try { current = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { current = null; }
+          if (Array.isArray(current)) current = { matches: current };
+          if (!current || !Array.isArray(current.matches)) current = { matches: [] };
+          const matches = current.matches;
+          const ids = new Set(matches.map((m) => m && m.id));
+          let added = 0;
+          for (const m of (Array.isArray(payload.matches) ? payload.matches : [])) {
+            if (!m || !m.id || !m.division || !m.day || m.homeScore == null || m.awayScore == null) continue;
+            if (ids.has(m.id)) continue;
+            matches.push({
+              id: m.id, division: m.division, day: m.day, home: m.home || '', away: m.away || '',
+              homeScore: Number(m.homeScore), awayScore: Number(m.awayScore), periodScore: m.periodScore || null,
+              timeText: m.timeText || null, logos: m.logos || { home: null, away: null }, status: 'finished', loaded: false,
+            });
+            ids.add(m.id); added += 1;
+          }
+          if (added > 0) {
+            current.matches = matches;
+            current.days = new Set(matches.map((m) => m && m.day).filter(Boolean)).size;
+            current.generatedAt = new Date().toISOString();
+            fs.writeFileSync(file, JSON.stringify(current));
+          }
+          sendJson(res, 200, { ok: true, added, total: matches.length }, { maxAge: 0 });
+        } catch (err) {
+          sendJson(res, 400, { error: err.message });
+        }
+      });
+      return;
+    }
+
     if (endpoint === 'snapshot') {
       if (req.method !== 'POST') {
         sendJson(res, 405, { error: 'POST required' });

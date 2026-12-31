@@ -1978,6 +1978,16 @@ function footballRememberFinished(m) {
   state.historyMatches.push(row);
   const extra = footballExtraRead();
   if (!extra.some((x) => x.id === m.id)) { extra.push(row); footballExtraWrite(extra); }
+  if (state.hockeyBakeQueue === undefined) state.hockeyBakeQueue = [];
+  state.hockeyBakeQueue.push(row);
+  if (!state.footballBakeTimer) {
+    state.footballBakeTimer = setTimeout(() => {
+      const chunk = state.hockeyBakeQueue.splice(0);
+      state.footballBakeTimer = null;
+      if (!chunk.length) return;
+      fetch('/api/history/remember', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sport: 'football', matches: chunk }) }).catch(() => {});
+    }, 500);
+  }
   return true;
 }
 async function syncMissedFootballDays() {
@@ -3336,6 +3346,7 @@ function startAutoRefresh() {
   state.pollTick = 0;
   state.timer = setInterval(() => {
     if (document.visibilityState === 'hidden') return;
+    if (document.body.classList.contains('hockey-mode')) return;
     // статический снимок Pages обновляется workflow раз в 30 минут — не дёргаем его
     if (state.snapshot && state.snapshot.pages) return;
     if (state.loading || state.detailsBusy) return;
@@ -3517,6 +3528,7 @@ function init() {
   });
 
   els.refreshBtn.addEventListener('click', () => {
+    if (document.body.classList.contains('hockey-mode')) return;
     if (!state.loading) loadAll();
   });
 

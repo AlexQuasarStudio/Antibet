@@ -57,6 +57,7 @@ const state = {
   wallet: null, // { balance, bets: [] }
   filterStatus: 'all', // 'all' | 'finished' | 'live' | 'scheduled'
   filterTeam: 'all',
+  matchPeriod: 'day', // 'day' | 'week' | 'month' | 'all'
   sortFresh: true, // true = сначала свежие
   dateCache: new Map(), // date -> { divisions: Map, snapshot: object|null } — уже загруженные дни
   historyMatches: [], // компактная история завершённых матчей (data/history.json) для статистики команд
@@ -93,6 +94,7 @@ const els = {
   viewReport: $('#report-view'),
   statusFilterChips: document.querySelectorAll('#status-filters .filter-chip'),
   teamFilter: $('#team-filter'),
+  matchPeriod: $('#match-period'),
   sortToggle: $('#sort-toggle'),
   standingsBody: $('#standings-body'),
   reportTitle: $('#report-title'),
@@ -1315,7 +1317,7 @@ function featureDailyPoints(rows, days, panel) {
 
 function setFeatureTablesEmpty(message) {
   if (!els.featureTables) return;
-  const html = `${featurePeriodNavHtml()}<div class="empty-note feature-empty"><p>${escapeHtml(message)}</p></div>`;
+  const html = `<div class="feature-sticky">${featurePeriodNavHtml()}</div><div class="empty-note feature-empty"><p>${escapeHtml(message)}</p></div>`;
   if (els.featureTables._html !== html) {
     els.featureTables.innerHTML = html;
     els.featureTables._html = html;
@@ -1439,7 +1441,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
       ? `Все запечённые и запомненные матчи · ${days[0]} — ${days[days.length - 1]} · все матчи раскрываются в карточке`
       : `Фактические результаты за ${period === 'week' ? 'последние 7 дней' : 'последние 30 дней'} · ${days[0]} — ${days[days.length - 1]} · все матчи раскрываются в карточке`;
   const tablesHtml = `
-    ${featurePeriodNavHtml(period)}
+    <div class="feature-sticky">${featurePeriodNavHtml(period)}</div>
     <div class="feature-tables-head">
       <h2>Подборки по особенностям · ${period === 'day' ? 'завершённые матчи' : period === 'week' ? 'неделя' : period === 'month' ? 'месяц' : 'всё время'}</h2>
       <span class="feature-tables-note">${periodText}</span>
@@ -1514,7 +1516,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     return;
   }
   const tablesHtml = `
-    ${featurePeriodNavHtml(period)}
+    <div class="feature-sticky">${featurePeriodNavHtml(period)}</div>
     <div class="feature-tables-head">
       <h2>Подборки по особенностям</h2>
       <span class="feature-tables-note">P — вероятность модели · Кэф* = 1/P/1.111 (маржа BetBoom: 1.80 на 50/50, fair = 1/P) · Перевес — P модели минус средняя частота рынка по дивизиону, п.п. · «Неделя» и «Месяц» — фактические подборки с графиками</span>
@@ -2255,6 +2257,12 @@ function bindFilters() {
       renderMatches();
     });
   }
+  if (els.matchPeriod) {
+    els.matchPeriod.addEventListener('change', () => {
+      state.matchPeriod = els.matchPeriod.value;
+      renderMatches();
+    });
+  }
   if (els.sortToggle) {
     els.sortToggle.addEventListener('click', () => {
       state.sortFresh = !state.sortFresh;
@@ -2719,9 +2727,36 @@ function filteredMatches(matches) {
   return list;
 }
 
+function collectPeriodMatchesForActive() {
+  const current = (state.divisions.get(state.activeDivision) || { matches: [] }).matches;
+  if (state.matchPeriod === 'day') return current;
+  const currentIds = new Set(current.map((m) => m.id));
+  const end = state.date;
+  const count = state.matchPeriod === 'week' ? 7 : state.matchPeriod === 'month' ? 30 : null;
+  const start = count ? featureDateShift(end, -(count - 1)) : null;
+  const seen = new Set();
+  const out = [];
+  const add = (m, day) => {
+    if (!m || seen.has(m.id) || !day) return;
+    if (day > end) return;
+    if (start && day < start) return;
+    seen.add(m.id);
+    out.push({ ...m, day });
+  };
+  for (const m of current) add(m, state.date);
+  for (const m of collectDivisionMatchesAllDates(state.activeDivision)) {
+    add(m, m.day || (currentIds.has(m.id) ? state.date : null));
+  }
+  return out;
+}
+
 function sortedMatches(list) {
   const sorted = [...list];
   sorted.sort((a, b) => {
+    if (state.matchPeriod !== 'day') {
+      const da = a.day || '', db = b.day || '';
+      if (da !== db) return state.sortFresh ? db.localeCompare(da) : da.localeCompare(db);
+    }
     const ta = a.timeText || '';
     const tb = b.timeText || '';
     // время неизвестно у не загруженных матчей — честно держим исходный порядок
@@ -2756,7 +2791,8 @@ function sortMatchesInPlace(matches) {
 
 function renderMatchesNow() {
   const entry = state.divisions.get(state.activeDivision);
-  const matches = entry ? entry.matches : [];
+  const dayMatches = entry ? entry.matches : [];
+  const matches = collectPeriodMatchesForActive();
   const filtered = sortedMatches(filteredMatches(matches));
   renderExpress();
 
@@ -2766,7 +2802,7 @@ function renderMatchesNow() {
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
           <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
         </svg>
-        <p>Нет матчей за выбранный день в этом дивизионе</p>
+        <p>Нет матчей за выбранный период в этом дивизионе</p>
       </div>`;
     setFeatureTablesEmpty('Нет матчей за выбранный день в этом дивизионе.');
     return;
@@ -2783,7 +2819,7 @@ function renderMatchesNow() {
     if (m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
     analyses.set(m.id, analyzeMatchForBetting(m, allMatches, baselines));
   }
-  renderFeatureTables(matches, analyses, baselines, forms);
+  renderFeatureTables(dayMatches, analyses, baselines, forms);
 
   if (!filtered.length) {
     els.matches.innerHTML = `
@@ -2854,7 +2890,7 @@ function renderMatchesNow() {
 
     const head = `
       <div class="match-head">
-        <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>
+        <span class="match-time-label">${escapeHtml((state.matchPeriod !== 'day' && m.day ? `${m.day.slice(8, 10)}.${m.day.slice(5, 7)} · ` : '') + (m.timeText || '—'))}</span>
         ${statusBadge}
         ${nextBadge}
         ${firstGoalBadge}
@@ -3137,7 +3173,8 @@ async function loadList(silent = false) {
           seasonId: raw.seasonId || p.seasonId || null,
         };
       });
-      state.divisions.set(div.key, { division: div, matches });
+      const matchesWithDay = matches.map((m) => ({ ...m, day: m.day || state.date }));
+      state.divisions.set(div.key, { division: div, matches: matchesWithDay });
     }
   } catch (err) {
     // список не дошёл — показываем старую информацию, не чистим данные

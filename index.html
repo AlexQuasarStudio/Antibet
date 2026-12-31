@@ -7,7 +7,7 @@
   <meta name="description" content="Antibet — живой дашборд футбола 5×5 BudnesLiga и хоккея RHL">
   <title>Antibet — BudnesLiga 5×5</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
-  <link rel="stylesheet" href="styles.css?v=20261231-4">
+  <link rel="stylesheet" href="styles.css?v=20261231-5">
 </head>
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
@@ -106,6 +106,12 @@
       <select id="team-filter" class="filter-select" aria-label="Команда">
         <option value="all">Все команды</option>
       </select>
+      <select id="match-period" class="filter-select" aria-label="Период матчей">
+        <option value="day">День</option>
+        <option value="week">Неделя</option>
+        <option value="month">Месяц</option>
+        <option value="all">Всё время</option>
+      </select>
       <button id="sort-toggle" class="filter-sort" type="button" aria-label="Изменить сортировку">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <span>Сначала свежие</span>
@@ -189,6 +195,12 @@
         <button class="filter-chip" data-hk-status="scheduled" type="button">Предстоящие</button>
       </div>
       <select id="hk-team-filter" class="filter-select" aria-label="Команда"><option value="all">Все команды</option></select>
+      <select id="hk-match-period" class="filter-select" aria-label="Период матчей">
+        <option value="day">День</option>
+        <option value="week">Неделя</option>
+        <option value="month">Месяц</option>
+        <option value="all">Всё время</option>
+      </select>
       <button id="hk-sort-toggle" class="filter-sort" type="button">Сначала свежие</button>
     </div>
 
@@ -226,7 +238,7 @@
     <span>Данные: <a href="https://bigsports.ru" target="_blank" rel="noopener noreferrer">bigsports.ru</a> — прямая выборка из API дивизионов</span>
   </footer>
 
-  <script src="app.js?v=20261231-6"></script>
-  <script src="hockey.js?v=20261231-2"></script>
+  <script src="app.js?v=20261231-7"></script>
+  <script src="hockey.js?v=20261231-3"></script>
 </body>
 </html>

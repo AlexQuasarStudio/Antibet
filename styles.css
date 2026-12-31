@@ -1518,19 +1518,26 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 .feature-status.fail { color: var(--live); }
 
 /* Периоды и графики на вкладке «Особенности» */
-.feature-periods {
+.feature-sticky {
   position: sticky;
   top: var(--topbar-sticky-offset, 76px);
-  z-index: 8;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  padding: 6px 0 10px;
+  margin: 0 0 10px;
+  background: linear-gradient(180deg, rgba(10, 14, 20, 0.98) 72%, rgba(10, 14, 20, 0.84));
+  backdrop-filter: blur(14px);
+}
+.feature-periods {
   display: inline-flex;
   gap: 4px;
   padding: 4px;
-  margin: 0 2px 12px;
+  margin: 0 2px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--bg-card);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  backdrop-filter: blur(14px);
 }
 .feature-period-btn {
   border: none;

@@ -50,6 +50,7 @@
     intro: $('#hk-intro'),
     statusLine: $('#hk-status-line'),
     teamFilter: $('#hk-team-filter'),
+    matchPeriod: $('#hk-match-period'),
     sortToggle: $('#hk-sort-toggle'),
     statusChips: document.querySelectorAll('#hk-status-filters .filter-chip'),
     viewTabs: document.querySelectorAll('.hk-view-tab'),
@@ -70,6 +71,7 @@
     active: 'rhl_c1',
     view: 'matches',
     featurePeriod: 'day',
+    matchPeriod: 'day',
     footballDate: null,
     status: 'all',
     team: 'all',
@@ -619,7 +621,7 @@
       ${['day', 'week', 'month', 'all'].map((k) => `<button type="button" class="feature-period-btn${period === k ? ' active' : ''}" data-hk-feature-period="${k}" role="tab" aria-selected="${period === k}">${k === 'day' ? 'День' : k === 'week' ? 'Неделя' : k === 'month' ? 'Месяц' : 'Всё время'}</button>`).join('')}
     </div>`;
     if (!rows.length) {
-      el.featureTables.innerHTML = `${periodNav}<div class="empty-note feature-empty"><p>Нет завершённых матчей за выбранный период в этом дивизионе.</p></div>`;
+      el.featureTables.innerHTML = `<div class="feature-sticky">${periodNav}</div><div class="empty-note feature-empty"><p>Нет завершённых матчей за выбранный период в этом дивизионе.</p></div>`;
       return;
     }
     const cards = FEATURES.map((f) => {
@@ -664,7 +666,7 @@
       </div>`;
     }).filter(Boolean);
     const text = period === 'day' ? `Фактические результаты за ${state.date}` : period === 'all' ? `Все запечённые и запомненные матчи · ${days[0]} — ${days[days.length - 1]}` : `Фактические результаты за ${period === 'week' ? '7 дней' : '30 дней'} · ${days[0]} — ${days[days.length - 1]}`;
-    el.featureTables.innerHTML = `${periodNav}
+    el.featureTables.innerHTML = `<div class="feature-sticky">${periodNav}</div>
       <div class="feature-tables-head"><h2>Особенности RHL · ${period === 'day' ? 'завершённые матчи' : period === 'week' ? 'неделя' : period === 'month' ? 'месяц' : 'всё время'}</h2><span class="feature-tables-note">${escapeHtml(text)} · ${escapeHtml(divName(state.active))}</span></div>
       <div class="feature-legend" aria-label="Цвета подборок">
         <span><i class="legend-dot tone-hot"></i>верховые матчи</span>
@@ -679,12 +681,33 @@
 
   function divName(key) { return (DIV_BY_KEY.get(key) || { name: key }).name; }
   function currentDayMatches(key) { return state.day.get(key) || []; }
+  function periodMatchesForDivision(key) {
+    const current = currentDayMatches(key);
+    if (state.matchPeriod === 'day') return current;
+    const end = state.date;
+    const count = state.matchPeriod === 'week' ? 7 : state.matchPeriod === 'month' ? 30 : null;
+    const start = count ? shiftDay(end, -(count - 1)) : null;
+    const map = new Map();
+    const add = (m, day) => {
+      if (!m || map.has(m.id) || !day) return;
+      if (day > end) return;
+      if (start && day < start) return;
+      map.set(m.id, { ...m, day });
+    };
+    for (const m of current) add(m, state.date);
+    for (const m of historyForDivision(key)) add(m, m.day);
+    return [...map.values()];
+  }
   function filteredMatches() {
-    let list = currentDayMatches(state.active);
+    let list = periodMatchesForDivision(state.active);
     if (state.status === 'scheduled') list = list.filter((m) => m.status === 'scheduled');
     else if (state.status !== 'all') list = list.filter((m) => m.status === state.status);
     if (state.team !== 'all') list = list.filter((m) => m.home === state.team || m.away === state.team);
     return [...list].sort((a, b) => {
+      if (state.matchPeriod !== 'day') {
+        const da = a.day || '', db = b.day || '';
+        if (da !== db) return state.sortFresh ? db.localeCompare(da) : da.localeCompare(db);
+      }
       const ta = a.timeText || '', tb = b.timeText || '';
       if (!ta && !tb) return 0;
       if (!ta) return 1;
@@ -696,7 +719,7 @@
     if (!el.tabs) return;
     el.tabs.innerHTML = '';
     for (const div of DIVISIONS) {
-      const count = (state.day.get(div.key) || []).length;
+      const count = periodMatchesForDivision(div.key).length;
       const btn = document.createElement('button');
       btn.className = 'tab' + (state.active === div.key ? ' active' : '');
       btn.innerHTML = `<span>${div.name}</span><span class="tab-count">${count}</span>`;
@@ -746,7 +769,7 @@
     if (!el.matches) return;
     const list = filteredMatches();
     if (!list.length) {
-      el.matches.innerHTML = `<div class="empty-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><p>Нет хоккейных матчей за ${escapeHtml(state.date)} в этом дивизионе</p></div>`;
+      el.matches.innerHTML = `<div class="empty-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><p>Нет хоккейных матчей за выбранный период в этом дивизионе</p></div>`;
       return;
     }
     el.matches.innerHTML = list.map((m) => {
@@ -761,7 +784,7 @@
         ? `<div class="score"><span class="num ${homeWin ? 'winner' : ''}">${m.homeScore}</span><span class="sep">:</span><span class="num ${awayWin ? 'winner' : ''}">${m.awayScore}</span></div>`
         : `<div class="score"><span class="pending">— : —</span></div>`;
       return `<article class="match${m.status === 'live' ? ' live' : ''}${homeWin ? ' home-win' : awayWin ? ' away-win' : ''}" data-match-id="${m.id}">
-        <div class="match-head"><span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>${statusBadge}${periodLine}</div>
+        <div class="match-head"><span class="match-time-label">${escapeHtml((state.matchPeriod !== 'day' && m.day ? `${m.day.slice(8, 10)}.${m.day.slice(5, 7)} · ` : '') + (m.timeText || '—'))}</span>${statusBadge}${periodLine}</div>
         <div class="match-body">
           <button type="button" class="team home ${homeWin ? 'winner' : ''}" disabled>${logoHtml(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></button>
           ${score}
@@ -773,7 +796,7 @@
     }).join('');
   }
   function renderSummary() {
-    const all = currentDayMatches(state.active);
+    const all = periodMatchesForDivision(state.active);
     const finished = all.filter((m) => m.status === 'finished').length;
     const live = all.filter((m) => m.status === 'live').length;
     const goals = all.reduce((s, m) => s + (m.homeScore != null && m.awayScore != null ? m.homeScore + m.awayScore : 0), 0);
@@ -873,6 +896,7 @@
     el.viewTabs.forEach((b) => b.addEventListener('click', () => setView(b.dataset.hkView)));
     el.statusChips.forEach((b) => b.addEventListener('click', () => { state.status = b.dataset.hkStatus; el.statusChips.forEach((x) => x.classList.toggle('active', x === b)); render(); }));
     el.teamFilter.addEventListener('change', () => { state.team = el.teamFilter.value; render(); });
+    if (el.matchPeriod) el.matchPeriod.addEventListener('change', () => { state.matchPeriod = el.matchPeriod.value; render(); });
     el.sortToggle.addEventListener('click', () => { state.sortFresh = !state.sortFresh; el.sortToggle.textContent = state.sortFresh ? 'Сначала свежие' : 'Сначала старые'; render(); });
     if (el.datePicker) el.datePicker.addEventListener('change', () => {
       if (!document.body.classList.contains('hockey-mode')) return;

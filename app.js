@@ -86,7 +86,6 @@ const els = {
   statusLine: $('#status-line'),
   matches: $('#matches'),
   expressBox: $('#express-box'),
-  expressBoxReport: $('#express-box-report'),
   featureTables: $('#feature-tables'),
   viewTabs: document.querySelectorAll('.view-tab'),
   viewMatches: $('#matches'),
@@ -1893,8 +1892,7 @@ function pickFeatureExpressLeg(divRates, localRates, avoidPanel) {
 
 function renderExpress() {
   state.expressSignal = null;
-  const boxes = [els.expressBox, els.expressBoxReport].filter(Boolean);
-  if (!boxes.length) return;
+  if (!els.expressBox) return;
   const upcoming = collectUpcomingExpressCandidates();
   const context = computeFeatureExpressContext();
   state.featureExpressMeta = { localDay: context.localDay, localN: context.localN };
@@ -1910,16 +1908,9 @@ function renderExpress() {
     const body = `
       <div class="express-empty">${escapeHtml(message)}</div>
       <div class="express-note">Экспресс собирается по особенностям и локальной частоте выбранного дня; сила команд не учитывается. Не ставим ради ставки.</div>`;
-    const matchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h2><span>Команды тасуются ежедневно</span></div>${body}`;
-    const reportHtml = `<h3>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h3>${body}`;
-    if (els.expressBox) {
-      if (els.expressBox._html !== matchesHtml) { els.expressBox.innerHTML = matchesHtml; els.expressBox._html = matchesHtml; }
-      els.expressBox.hidden = state.view !== 'matches';
-    }
-    if (els.expressBoxReport) {
-      if (els.expressBoxReport._html !== reportHtml) { els.expressBoxReport.innerHTML = reportHtml; els.expressBoxReport._html = reportHtml; }
-      els.expressBoxReport.hidden = false;
-    }
+    const signalHtm = `<div class="express-head"><h2>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h2><span>Команды тасуются ежедневно</span></div>${body}`;
+    if (els.expressBox._html !== signalHtm) { els.expressBox.innerHTML = signalHtm; els.expressBox._html = signalHtm; }
+    els.expressBox.hidden = state.view !== 'signals';
   };
   if (!upcoming.length) { showNotice('Предстоящих матчей для экспресса нет. Выберите дату с предстоящими матчами.'); return; }
   if (chosen.length < 2) { showNotice('Недостаточно истории или подходящих рынков для экспресса по особенностям.'); return; }
@@ -1959,16 +1950,9 @@ function renderExpress() {
       <span>fair <b class="express-fair">${fairComb.toFixed(2)}</b></span>
     </div>
     <div class="express-note">P — оценка по частоте особенностей (дивизион + локальный день ${escapeHtml(context.localDay || '—')}, ${context.localN} матчей), команды тасуются ежедневно и не учитываются. «Локально» — сдвиг к частоте дивизиона за счёт этого дня, п.п. Оценка с маржой BetBoom (1.80 на равновероятные исходы), не реальная линия БК. Ставить только если реальный кэф выше fair ≈ ${fairComb.toFixed(2)}.</div>`;
-  const bodyMatchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h2><span>Локальный день ${escapeHtml(context.localDay || '—')} · ${escapeHtml(t1.divName)} + ${escapeHtml(t2.divName)}</span></div>${body}`;
-  const reportHtml = `<h3>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h3>${body}`;
-  if (els.expressBox) {
-    if (els.expressBox._html !== bodyMatchesHtml) { els.expressBox.innerHTML = bodyMatchesHtml; els.expressBox._html = bodyMatchesHtml; }
-    els.expressBox.hidden = state.view !== 'matches';
-  }
-  if (els.expressBoxReport) {
-    if (els.expressBoxReport._html !== reportHtml) { els.expressBoxReport.innerHTML = reportHtml; els.expressBoxReport._html = reportHtml; }
-    els.expressBoxReport.hidden = false;
-  }
+  const signalsHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h2><span>Локальный день ${escapeHtml(context.localDay || '—')} · ${escapeHtml(t1.divName)} + ${escapeHtml(t2.divName)}</span></div>${body}`;
+  if (els.expressBox._html !== signalsHtml) { els.expressBox.innerHTML = signalsHtml; els.expressBox._html = signalsHtml; }
+  els.expressBox.hidden = state.view !== 'signals';
 }
 
 const FOOTBALL_EXTRA_KEY = 'antibet_football_extra_v1';
@@ -2650,7 +2634,7 @@ function setView(view) {
     if (els.viewFeatures) els.viewFeatures.hidden = true;
     els.viewReport.hidden = true;
     if (els.featureTables) els.featureTables.hidden = true;
-    if (els.expressBox) els.expressBox.hidden = !els.expressBox._html;
+    if (els.expressBox) els.expressBox.hidden = true;
   } else if (view === 'features') {
     els.viewMatches.hidden = true;
     els.viewReport.hidden = true;
@@ -3002,36 +2986,10 @@ function renderMatches() {
   lockPageScroll(renderMatchesNow);
 }
 
-function renderExpressSignalHtml() {
-  const x = state.expressSignal;
-  if (!x) return '';
-  const legs = x.legs.map((l) => `
-    <div class="signal-leg">
-      <span class="signal-leg-head">${escapeHtml(l.divName)} · ${escapeHtml(l.time)}</span>
-      <b>${escapeHtml(l.home)} — ${escapeHtml(l.away)}</b>
-      <span>${escapeHtml(l.marketTitle)} · ${escapeHtml(l.pickLabel)} · P ${Math.round(l.prob * 100)}%</span>
-    </div>`).join('');
-  return `<article class="feature-card signal-card express-signal-card tone-hot">
-    <div class="signal-head">
-      <span class="match-time-label">Экспресс</span>
-      <span class="match-status live">Signal</span>
-      <span class="signal-label">${escapeHtml(`2 ноги · ${Math.round(x.combP * 100)}%`)}</span>
-    </div>
-    <div class="signal-legs">${legs}</div>
-    <div class="signal-metrics">
-      <span>P <b>${(x.combP * 100).toFixed(1)}%</b></span>
-      <span>Fair <b>${x.fairComb.toFixed(2)}</b></span>
-      <span>Кэф* <b>${x.combOdds.toFixed(2)}</b></span>
-      <span>Перевес <b class="${x.edgePp >= 0 ? 'plus' : 'minus'}">${x.edgePp >= 0 ? '+' : ''}${x.edgePp.toFixed(1)} п.п.</b></span>
-      <span>EV <b class="${x.ev >= 0 ? 'plus' : 'minus'}">${x.ev >= 0 ? '+' : ''}${x.ev.toFixed(1)}%</b></span>
-    </div>
-  </article>`;
-}
-
 function renderSignals() {
   if (!els.signalsList) return;
   renderExpress();
-  const expressHtml = renderExpressSignalHtml();
+  const hasExpress = !!state.expressSignal;
   const div = CONFIG.divisions.find((d) => d.key === state.activeDivision);
   const matches = computeDivisionMatches();
   const allMatches = computeCachedDivisionMatches();
@@ -3047,15 +3005,15 @@ function renderSignals() {
   }
   signals.sort((x, y) => (y.t.edge.ev - x.t.edge.ev) || (y.t.edge.pp - x.t.edge.pp));
   const summary = els.signalsSummary;
-  const totalSignals = signals.length + (expressHtml ? 1 : 0);
+  const totalSignals = signals.length + (hasExpress ? 1 : 0);
   if (summary) summary.textContent = totalSignals
-    ? `${expressHtml ? 'Экспресс · ' : ''}${signals.filter((s) => s.live).length ? 'LIVE · ' : ''}${signals.length} сигналов · активный дивизион ${div ? div.name : '—'} · перевес к исторической частоте, не реальная линия BetBoom`
+    ? `${hasExpress ? 'Экспресс · ' : ''}${signals.filter((s) => s.live).length ? 'LIVE · ' : ''}${signals.length} сигналов · активный дивизион ${div ? div.name : '—'} · перевес к исторической частоте, не реальная линия BetBoom`
     : `Модельных сигналов с положительным перевесом пока нет · ${div ? div.name : '—'}`;
-  if (!totalSignals) {
+  if (!signals.length) {
     els.signalsList.innerHTML = `<div class="empty-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 18V9m5 9V5m5 13v-7m5 7V8" stroke-linecap="round"/></svg><p>Нет активных сигналов. Проверьте ближайшие матчи или обновите данные.</p></div>`;
     return;
   }
-  els.signalsList.innerHTML = expressHtml + signals.slice(0, 60).map(({ m, t, live }) => `
+  els.signalsList.innerHTML = signals.slice(0, 60).map(({ m, t, live }) => `
     <article class="feature-card signal-card tone-${t.tone}" data-match-id="${escapeAttr(m.id)}">
       <div class="signal-head">
         <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>

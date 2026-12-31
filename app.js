@@ -1318,6 +1318,83 @@ function featureDailyPoints(rows, days, panel) {
   });
 }
 
+function goalDensityDistribution(values, maxBin) {
+  const counts = Array(maxBin + 2).fill(0);
+  let n = 0, sum = 0;
+  for (const value of values) {
+    const x = Number(value);
+    if (!Number.isFinite(x)) continue;
+    const bin = Math.min(Math.max(0, Math.round(x)), maxBin + 1);
+    counts[bin] += 1;
+    n += 1;
+    sum += x;
+  }
+  return { counts, n, mean: n ? sum / n : 0, maxBin };
+}
+
+function densityChartHtml({ title, description, values, maxBin, tone, period }) {
+  const dist = goalDensityDistribution(values, maxBin);
+  if (!dist.n) return '';
+  const labels = Array.from({ length: maxBin + 1 }, (_, i) => String(i));
+  labels.push(`${maxBin + 1}+`);
+  const n = dist.counts.length;
+  const W = 260, H = 64, padX = 4, padTop = 5, padBottom = 3;
+  const gap = n > 10 ? 2 : 3;
+  const barW = Math.max(1, (W - padX * 2 - gap * (n - 1)) / n);
+  const maxCount = Math.max(...dist.counts, 1);
+  const bars = dist.counts.map((count, i) => {
+    if (!count) return '';
+    const share = count / dist.n;
+    const h = Math.max(2, Math.round((count / maxCount) * (H - padTop - padBottom)));
+    const x = padX + i * (barW + gap);
+    const y = H - padBottom - h;
+    const label = `${labels[i]} ${labels[i].endsWith('+') ? 'и больше' : ''}: ${count} матчей (${(share * 100).toFixed(1)}%)`;
+    return `<rect x="${x.toFixed(1)}" y="${y}" width="${barW.toFixed(1)}" height="${h}" rx="${Math.min(2.5, barW / 2).toFixed(1)}" fill="currentColor" opacity="${share >= 0.15 ? '0.92' : share >= 0.08 ? '0.72' : '0.45'}"><title>${escapeHtml(label)}</title></rect>`;
+  }).join('');
+  const peakCount = Math.max(...dist.counts);
+  const peakIndex = dist.counts.indexOf(peakCount);
+  const peakShare = Math.round((peakCount / dist.n) * 100);
+  const periodLabel = period === 'day' ? 'за день' : period === 'week' ? 'за 7 дней' : period === 'month' ? 'за 30 дней' : 'за всё время';
+  return `<article class="feature-card density-card tone-${tone}">
+    <div class="feature-card-head"><h3>${escapeHtml(title)}</h3><span>${dist.n} матчей · ср. ${dist.mean.toFixed(2)}</span></div>
+    <div class="feature-card-desc">${escapeHtml(description)} · ${periodLabel}</div>
+    <div class="feature-chart-wrap density-chart-wrap">
+      <svg class="feature-chart density-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${escapeAttr(`${title}: ${description}`)}">
+        <line x1="${padX}" y1="${H - padBottom}" x2="${W - padX}" y2="${H - padBottom}" stroke="currentColor" stroke-opacity="0.16" stroke-width="1"/>
+        ${bars}
+      </svg>
+      <div class="density-x" style="grid-template-columns:repeat(${n},minmax(0,1fr))">${labels.map((label) => `<span>${escapeHtml(label)}</span>`).join('')}</div>
+      <div class="feature-chart-meta"><span>пик: ${escapeHtml(labels[peakIndex])} · ${peakShare}%</span><span>доля матчей с таким числом голов</span></div>
+    </div>
+  </article>`;
+}
+
+function goalDensitySectionHtml(rows, period) {
+  if (!rows || !rows.length) return '';
+  const values = {
+    total: rows.map((r) => r.total),
+    h1: rows.map((r) => r.h1).filter((v) => v != null),
+    h2: rows.map((r) => r.h2).filter((v) => v != null),
+    home: rows.map((r) => r.m && r.m.homeScore).filter((v) => v != null),
+    away: rows.map((r) => r.m && r.m.awayScore).filter((v) => v != null),
+  };
+  const cards = [
+    densityChartHtml({ title: 'Плотность голов · матч', description: 'Распределение общего тотала матча', values: values.total, maxBin: 12, tone: 'hot', period }),
+    densityChartHtml({ title: 'Плотность голов · 1-й тайм', description: 'Распределение голов за первый тайм', values: values.h1, maxBin: 7, tone: 'calm', period }),
+    densityChartHtml({ title: 'Плотность голов · 2-й тайм', description: 'Распределение голов за второй тайм', values: values.h2, maxBin: 7, tone: 'calm', period }),
+    densityChartHtml({ title: 'Плотность голов · хозяева', description: 'Сколько голов забивают хозяева', values: values.home, maxBin: 6, tone: 'accent', period }),
+    densityChartHtml({ title: 'Плотность голов · гости', description: 'Сколько голов забивают гости', values: values.away, maxBin: 6, tone: 'accent', period }),
+  ].filter(Boolean);
+  if (!cards.length) return '';
+  return `<section class="density-section" aria-label="Графики плотности голов">
+    <div class="feature-tables-head">
+      <h2>Плотность голов</h2>
+      <span class="feature-tables-note">Гистограммы: сколько матчей приходится на каждый тотал · наведи на столбец для точного значения</span>
+    </div>
+    <div class="density-grid">${cards.join('')}</div>
+  </section>`;
+}
+
 function setFeatureTablesEmpty(message) {
   if (!els.featureTables) return;
   const html = `<div class="feature-sticky">${featurePeriodNavHtml()}</div><div class="empty-note feature-empty"><p>${escapeHtml(message)}</p></div>`;
@@ -1378,6 +1455,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     ? (String(a.m.timeText || '').localeCompare(String(b.m.timeText || '')) || a.m.id - b.m.id)
     : (String(b.day).localeCompare(String(a.day)) || String(b.m.timeText || '').localeCompare(String(a.m.timeText || '')) || b.m.id - a.m.id)));
   const panels = featurePanelDefs();
+  const densityHtml = goalDensitySectionHtml(rows, period);
   const cards = panels.map((panel) => {
     const stat = featureStats(rows, panel);
     if (!stat.passed && !stat.eligible) return '';
@@ -1455,6 +1533,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
       <span><i class="legend-dot tone-hot"></i>верховые рынки</span>
       <span><i class="legend-dot tone-accent"></i>лидерство после 1Т / обе забьют</span>
     </div>
+    ${densityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;
   if (els.featureTables._html !== tablesHtml) {
     els.featureTables.innerHTML = tablesHtml;
@@ -1475,6 +1554,10 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     renderFinishedFeatureTables(matches);
     return;
   }
+  const finishedRows = matches
+    .filter((m) => m.status === 'finished' && m.homeScore != null && m.awayScore != null)
+    .map((m) => featureRowFromMatch(m, m.day || state.date));
+  const densityHtml = goalDensitySectionHtml(finishedRows, period);
   const firstWin = (r) => firstScorerWinProbability(r.m, forms, baselines);
   const panels = [
     { key: 'h1u35', market: 'total_h1', line: 3.5, pick: 'under', title: '1-й тайм ≤ 3 голов', sub: 'ТМ 3.5 в 1-м тайме', metric: (r) => r.a.pUnder35h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda1.toFixed(1)} гола за 1-й тайм`, min: 0.55, tone: 'calm' },
@@ -1530,6 +1613,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
       <span><i class="legend-dot tone-hot"></i>верховые рынки</span>
       <span><i class="legend-dot tone-accent"></i>обе забьют</span>
     </div>
+    ${densityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;
   if (els.featureTables._html !== tablesHtml) {
     els.featureTables.innerHTML = tablesHtml;

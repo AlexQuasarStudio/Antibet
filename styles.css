@@ -1592,6 +1592,21 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 .feature-all-scroll { max-height: 260px; overflow-y: auto; margin-top: 4px; padding-right: 3px; }
 .feature-card-period .feature-table { font-size: 0.72rem; }
 
+/* Графики плотности голов на вкладке «Особенности» */
+.density-section { margin: 0 0 14px; }
+.density-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.density-card { min-width: 0; }
+.density-chart-wrap { padding-bottom: 7px; }
+.density-chart { height: 62px; }
+.density-x { display: grid; gap: 0; margin-top: 4px; font-size: 0.55rem; line-height: 1; color: var(--text-faint); font-variant-numeric: tabular-nums; }
+.density-x span { text-align: center; overflow: hidden; text-overflow: clip; }
+.density-card .feature-chart-meta { margin-top: 6px; }
+.density-card .feature-chart-meta span:nth-child(2) { text-align: right; }
+@media (max-width: 720px) {
+  .density-grid { grid-template-columns: 1fr; }
+  .density-chart { height: 58px; }
+}
+
 /* Цветовая анимация автообновления */
 .topbar::after {
   content: '';

@@ -60,6 +60,7 @@
   const state = {
     initialized: false,
     historyLoaded: false,
+    bakedLastDay: null,
     history: [],
     historyMeta: null,
     bakedIds: new Set(),
@@ -164,6 +165,7 @@
       ...m, status: 'finished', loaded: false, source: 'history',
     }));
     state.bakedIds = new Set(state.history.map((m) => m.id));
+    state.bakedLastDay = state.history.reduce((mx, m) => (!mx || (m.day && m.day > mx) ? m.day : mx), null);
     state.extra = loadExtra().filter((m) => m && m.id && m.homeScore != null && m.awayScore != null);
     for (const m of state.extra) {
       if (!state.bakedIds.has(m.id) && !state.history.some((x) => x.id === m.id)) state.history.push({ ...m, source: 'extra', status: 'finished', loaded: false });
@@ -512,6 +514,10 @@
   function featureRowsForPeriod(period) {
     const all = historyWithDayForActive();
     if (period === 'day') return { rows: all.filter((r) => r.day === state.date), days: [state.date] };
+    if (period === 'all') {
+      const days = [...new Set(all.map((r) => r.day).filter(Boolean))].sort();
+      return { rows: all, days: days.length ? days : [state.date] };
+    }
     const days = periodDays(period, state.date);
     const set = new Set(days);
     return { rows: all.filter((r) => set.has(r.day)), days };
@@ -535,7 +541,7 @@
     const period = state.featurePeriod || 'day';
     const { rows, days } = featureRowsForPeriod(period);
     const periodNav = `<div class="feature-periods" role="tablist" aria-label="Период подборок">
-      ${['day', 'week', 'month'].map((k) => `<button type="button" class="feature-period-btn${period === k ? ' active' : ''}" data-hk-feature-period="${k}" role="tab" aria-selected="${period === k}">${k === 'day' ? 'День' : k === 'week' ? 'Неделя' : 'Месяц'}</button>`).join('')}
+      ${['day', 'week', 'month', 'all'].map((k) => `<button type="button" class="feature-period-btn${period === k ? ' active' : ''}" data-hk-feature-period="${k}" role="tab" aria-selected="${period === k}">${k === 'day' ? 'День' : k === 'week' ? 'Неделя' : k === 'month' ? 'Месяц' : 'Всё время'}</button>`).join('')}
     </div>`;
     if (!rows.length) {
       el.featureTables.innerHTML = `${periodNav}<div class="empty-note feature-empty"><p>Нет завершённых матчей за выбранный период в этом дивизионе.</p></div>`;
@@ -582,9 +588,9 @@
         </details>
       </div>`;
     }).filter(Boolean);
-    const text = period === 'day' ? `Фактические результаты за ${state.date}` : `Фактические результаты за ${period === 'week' ? '7 дней' : '30 дней'} · ${days[0]} — ${days[days.length - 1]}`;
+    const text = period === 'day' ? `Фактические результаты за ${state.date}` : period === 'all' ? `Все запечённые и запомненные матчи · ${days[0]} — ${days[days.length - 1]}` : `Фактические результаты за ${period === 'week' ? '7 дней' : '30 дней'} · ${days[0]} — ${days[days.length - 1]}`;
     el.featureTables.innerHTML = `${periodNav}
-      <div class="feature-tables-head"><h2>Особенности RHL · ${period === 'day' ? 'завершённые матчи' : period === 'week' ? 'неделя' : 'месяц'}</h2><span class="feature-tables-note">${escapeHtml(text)} · ${escapeHtml(divName(state.active))}</span></div>
+      <div class="feature-tables-head"><h2>Особенности RHL · ${period === 'day' ? 'завершённые матчи' : period === 'week' ? 'неделя' : period === 'month' ? 'месяц' : 'всё время'}</h2><span class="feature-tables-note">${escapeHtml(text)} · ${escapeHtml(divName(state.active))}</span></div>
       <div class="feature-legend" aria-label="Цвета подборок">
         <span><i class="legend-dot tone-hot"></i>верховые матчи</span>
         <span><i class="legend-dot tone-accent"></i>обе забьют</span>
@@ -816,6 +822,36 @@
     if (hockey) bootHockey();
   }
 
+  async function fetchHockeyFeed(day) {
+    try {
+      const res = await fetch(`/api/divisions?date=${encodeURIComponent(day)}&sport=hockey`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && DIVISIONS.some((d) => Array.isArray(data[d.key]))) return { data, api: true };
+      }
+    } catch { /* fallback */ }
+    const snap = await fetch(`data/snapshot-${day}.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    if (snap && snap.matches && DIVISIONS.some((d) => Array.isArray(snap.matches[d.key]))) return { data: snap.matches, api: false };
+    return null;
+  }
+  async function syncMissedHockeyDays() {
+    if (!state.bakedLastDay) return;
+    let day = moscowDate();
+    let guard = 0;
+    while (day > state.bakedLastDay && guard < 30) {
+      const feed = await fetchHockeyFeed(day);
+      if (!feed) break;
+      for (const div of DIVISIONS) {
+        const arr = Array.isArray(feed.data[div.key]) ? feed.data[div.key] : [];
+        for (const raw of arr) {
+          const m = normalizeFeedMatch(raw, div.key, day);
+          if (m.status === 'finished' && m.homeScore != null && m.awayScore != null) rememberFinished(m);
+        }
+      }
+      day = shiftDay(day, -1);
+      guard += 1;
+    }
+  }
   async function bootHockey() {
     if (!state.initialized) {
       state.initialized = true;
@@ -823,6 +859,7 @@
       if (el.datePicker) el.datePicker.value = state.date;
       bindControls();
       await loadHistory();
+      await syncMissedHockeyDays();
       await loadDay(state.date);
       setInterval(() => { if (document.body.classList.contains('hockey-mode') && state.apiLive) refreshLiveOnly(); }, 12000);
     } else {

@@ -1222,7 +1222,7 @@ function featureDaysWindow(period, endDay) {
 function featurePeriodNavHtml(period) {
   const cur = period || state.featurePeriod || 'day';
   const item = (key, label) => `<button type="button" class="feature-period-btn${cur === key ? ' active' : ''}" data-feature-period="${key}" role="tab" aria-selected="${cur === key ? 'true' : 'false'}">${label}</button>`;
-  return `<div class="feature-periods" role="tablist" aria-label="Период подборок">${item('day', 'День')}${item('week', 'Неделя')}${item('month', 'Месяц')}</div>`;
+  return `<div class="feature-periods" role="tablist" aria-label="Период подборок">${item('day', 'День')}${item('week', 'Неделя')}${item('month', 'Месяц')}${item('all', 'Всё время')}</div>`;
 }
 
 function featurePanelDefs() {
@@ -1321,6 +1321,21 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     const finished = matches.filter((m) => m.status === 'finished' && m.homeScore != null && m.awayScore != null);
     rows = finished.map((m) => featureRowFromMatch(m, endDay));
     days = [endDay];
+  } else if (period === 'all') {
+    const seen = new Set();
+    const all = [];
+    for (const m of matches) {
+      if (m.status !== 'finished' || m.homeScore == null || m.awayScore == null) continue;
+      if (!seen.has(m.id)) { seen.add(m.id); all.push(featureRowFromMatch(m, m.day || endDay)); }
+    }
+    for (const m of (state.historyMatches || [])) {
+      if (!m || m.division !== state.activeDivision || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) continue;
+      if (!m.day || seen.has(m.id)) continue;
+      seen.add(m.id);
+      all.push(featureRowFromMatch(m, m.day));
+    }
+    rows = all;
+    days = [...new Set(rows.map((r) => r.day).filter(Boolean))].sort();
   } else {
     days = featureDaysWindow(period, endDay);
     const set = new Set(days);
@@ -1409,11 +1424,13 @@ function renderFinishedFeatureTables(matches, periodOverride) {
   }
   const periodText = period === 'day'
     ? 'Фактические результаты за выбранный день · показаны все матчи · красным выделены невыполненные · отыгрыш — пропустила первой и победила'
-    : `Фактические результаты за ${period === 'week' ? 'последние 7 дней' : 'последние 30 дней'} · ${days[0]} — ${days[days.length - 1]} · все матчи раскрываются в карточке`;
+    : period === 'all'
+      ? `Все запечённые и запомненные матчи · ${days[0]} — ${days[days.length - 1]} · все матчи раскрываются в карточке`
+      : `Фактические результаты за ${period === 'week' ? 'последние 7 дней' : 'последние 30 дней'} · ${days[0]} — ${days[days.length - 1]} · все матчи раскрываются в карточке`;
   const tablesHtml = `
     ${featurePeriodNavHtml(period)}
     <div class="feature-tables-head">
-      <h2>Подборки по особенностям · ${period === 'day' ? 'завершённые матчи' : period === 'week' ? 'неделя' : 'месяц'}</h2>
+      <h2>Подборки по особенностям · ${period === 'day' ? 'завершённые матчи' : period === 'week' ? 'неделя' : period === 'month' ? 'месяц' : 'всё время'}</h2>
       <span class="feature-tables-note">${periodText}</span>
     </div>
     <div class="feature-legend" aria-label="Цвета подборок">
@@ -1925,6 +1942,72 @@ function renderExpress() {
   }
 }
 
+const FOOTBALL_EXTRA_KEY = 'antibet_football_extra_v1';
+function footballExtraRead() {
+  try { const raw = localStorage.getItem(FOOTBALL_EXTRA_KEY); const arr = raw ? JSON.parse(raw) : []; return Array.isArray(arr) ? arr : []; } catch { return []; }
+}
+function footballExtraWrite(list) {
+  try { localStorage.setItem(FOOTBALL_EXTRA_KEY, JSON.stringify(list)); } catch { /* ignore */ }
+}
+function footballHistoryRow(m) {
+  return {
+    id: m.id, division: m.division, home: m.home, away: m.away,
+    homeScore: m.homeScore, awayScore: m.awayScore, periodScore: m.periodScore || null,
+    status: 'finished', loaded: true,
+    goals: Array.isArray(m.goals) ? m.goals : [],
+    events: Array.isArray(m.events) ? m.events : [],
+    timeText: m.timeText || null, day: m.day || null,
+    logos: m.logos || { home: null, away: null }, source: m.source || 'extra',
+  };
+}
+function footballRememberFinished(m) {
+  if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null || !m.day || !m.division) return false;
+  if (state.historyMatches.some((x) => x.id === m.id)) return false;
+  const row = footballHistoryRow({ ...m, source: 'extra' });
+  state.historyMatches.push(row);
+  const extra = footballExtraRead();
+  if (!extra.some((x) => x.id === m.id)) { extra.push(row); footballExtraWrite(extra); }
+  return true;
+}
+async function syncMissedFootballDays() {
+  if (!state.bakedLastDay) return;
+  let day = state.date;
+  let guard = 0;
+  while (day > state.bakedLastDay && guard < 30) {
+    let feed = null;
+    try {
+      const res = await fetch(`/api/divisions?date=${encodeURIComponent(day)}&sport=football`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data && ['a','b','d','e'].some((k) => Array.isArray(data[k]))) feed = data;
+      }
+    } catch { /* ignore */ }
+    if (!feed) {
+      const snap = await fetch(`data/snapshot-${day}.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (snap && snap.matches) feed = snap.matches;
+    }
+    if (!feed) break;
+    let changed = false;
+    for (const key of ['a', 'b', 'd', 'e']) {
+      const arr = Array.isArray(feed[key]) ? feed[key] : [];
+      for (const raw of arr) {
+        const { home, away } = parseTitle(raw.title || '');
+        const hs = raw.homeScore ?? raw.home_score;
+        const as = raw.awayScore ?? raw.away_score;
+        if (hs == null || as == null) continue;
+        const row = {
+          id: raw.id, division: key, day, home: home, away: away,
+          homeScore: Number(hs), awayScore: Number(as), periodScore: raw.periodScore || null,
+          status: 'finished', loaded: raw.loaded === true, timeText: raw.timeText || null,
+          logos: raw.logos || { home: null, away: null }, goals: Array.isArray(raw.goals) ? raw.goals : [], events: Array.isArray(raw.events) ? raw.events : [],
+        };
+        if (footballRememberFinished(row)) changed = true;
+      }
+    }
+    day = featureDateShift(day, -1);
+    guard += 1;
+  }
+}
 async function loadHistoryData() {
   if (state.historyLoaded) return;
   try {
@@ -1934,25 +2017,19 @@ async function loadHistoryData() {
     const list = Array.isArray(data) ? data : (data && Array.isArray(data.matches) ? data.matches : []);
     const clean = list.filter((m) => m && m.status === 'finished' && m.homeScore != null && m.awayScore != null);
     if (!clean.length) return;
-    state.historyMatches = clean.map((m) => ({
-      id: m.id,
-      division: m.division,
-      home: m.home,
-      away: m.away,
-      homeScore: m.homeScore,
-      awayScore: m.awayScore,
-      periodScore: m.periodScore || null,
-      status: 'finished',
-      loaded: true,
-      goals: Array.isArray(m.goals) ? m.goals : [],
-      events: Array.isArray(m.events) ? m.events : [],
-      timeText: m.timeText || null,
-      day: m.day || null,
-      logos: m.logos || { home: null, away: null },
-    }));
+    const base = clean.map((m) => footballHistoryRow({ ...m, source: 'history' }));
+    state.bakedLastDay = base.reduce((mx, m) => (!mx || (m.day && m.day > mx) ? m.day : mx), null);
+    const extra = footballExtraRead();
+    const known = new Set(base.map((m) => m.id));
+    const merged = [...base];
+    for (const m of extra) if (m && m.id && !known.has(m.id) && m.homeScore != null && m.awayScore != null) { known.add(m.id); merged.push(footballHistoryRow({ ...m, source: 'extra' })); }
+    state.historyMatches = merged;
     state.historyLoaded = true;
     renderMatches();
     renderSummary();
+    if (state.view === 'report') renderReport();
+    await syncMissedFootballDays();
+    renderMatches();
     if (state.view === 'report') renderReport();
   } catch { /* истории нет — работаем на текущих данных */ }
 }

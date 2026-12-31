@@ -3421,6 +3421,10 @@ function bindSnapshotPanel() {
       const data = await res.json();
       if (!data || !data.ok) throw new Error(data && data.error ? data.error : 'сборка не удалась');
       setFeedback(`Снимок ${data.matchedCount} матчей собран: +${data.newCount} новых/изменённых, ${data.reusedCount} в кэше.`, 'ok');
+      if (document.body.classList.contains('hockey-mode')) {
+        window.dispatchEvent(new CustomEvent('antibet:hockey-snapshot', { detail: { date } }));
+        return;
+      }
       // переключаемся на собранную дату и загружаем данные (в фоне — ленивая загрузка длится)
       flushCacheSave();
       state.dateCache.delete(date);

@@ -1774,7 +1774,6 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 }
 .sport-tab:hover { color: var(--text, #fff); }
 .sport-tab.active { color: #fff; background: rgba(124, 92, 255, .35); box-shadow: inset 0 0 0 1px rgba(124, 92, 255, .45); }
-body.hockey-mode .topbar-right #snapshot-btn { display: none; }
 .hockey-intro { margin: 0 0 14px; color: var(--text-dim, #a6b0be); font-size: .86rem; line-height: 1.45; }
 .hk-view-tab {
   appearance: none;

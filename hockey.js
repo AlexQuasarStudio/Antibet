@@ -293,6 +293,30 @@
       state.lastUpdate = new Date();
       renderTabs(); refreshTeamOptions(); render();
       renderUpdateLine(); updateIntro();
+      // если для этой даты уже есть снимок с деталями — подгружаем его поверх истории
+      fetch(`data/snapshot-${day}.json`, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((snap) => {
+        if (!snap || !snap.matches) return;
+        const map = new Map(historyDay);
+        let changed = false;
+        for (const div of DIVISIONS) {
+          const arr = Array.isArray(snap.matches[div.key]) ? snap.matches[div.key] : [];
+          if (!arr.length) continue;
+          const byId = new Map((map.get(div.key) || []).map((m) => [m.id, m]));
+          for (const raw of arr) {
+            const m = normalizeFeedMatch(raw, div.key, day);
+            byId.set(m.id, m);
+            changed = true;
+          }
+          map.set(div.key, [...byId.values()]);
+        }
+        if (changed) {
+          state.day = map;
+          state.snapshot = { snapshot: true, pages: true, date: snap._date || day, at: snap._at || null };
+          state.lastUpdate = new Date();
+          renderTabs(); refreshTeamOptions(); render();
+          renderUpdateLine();
+        }
+      }).catch(() => {});
       return;
     }
 
@@ -931,6 +955,14 @@
       render();
     }
   }
+
+  window.addEventListener('antibet:hockey-snapshot', (ev) => {
+    const date = ev && ev.detail && ev.detail.date;
+    if (!date) return;
+    state.date = date;
+    if (el.datePicker) el.datePicker.value = date;
+    loadDay(date);
+  });
 
   document.addEventListener('DOMContentLoaded', () => {
     el.sportTabs.forEach((b) => b.addEventListener('click', () => setSport(b.dataset.sport)));

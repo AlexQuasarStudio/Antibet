@@ -2962,6 +2962,10 @@ function renderMatchesNow() {
               ${goalsChipsHtml(m)}
             </div>
           </div>`;
+      } else if (played && m.homeScore != null && m.awayScore != null && (Number(m.homeScore) + Number(m.awayScore)) > 0) {
+        const totalGoals = Number(m.homeScore) + Number(m.awayScore);
+        const halfScore = m.periodScore ? ` · по таймам ${escapeHtml(m.periodScore)}` : '';
+        goalsBlock = `<div class="goals-empty">Голов: ${totalGoals}${halfScore} · детали голов не загружены</div>`;
       } else {
         goalsBlock = `<div class="goals-empty">Голов пока нет</div>`;
       }

@@ -1900,3 +1900,26 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
   .filter-sort span { display: none; }
   .report-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* ---------- Вкладка «Сигналы» ---------- */
+.signals-view { margin: 0 0 16px; }
+.signals-view[hidden] { display: none; }
+.signals-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 2px 10px; }
+.signals-head h2 { margin: 0; font-size: .86rem; font-weight: 800; text-transform: uppercase; letter-spacing: .09em; color: var(--accent); }
+.signals-note { font-size: .7rem; color: var(--text-dim); line-height: 1.35; }
+.signals-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; }
+.signal-card { display: flex; flex-direction: column; gap: 8px; }
+.signal-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.signal-head .match-time-label { font-size: .82rem; }
+.signal-label { margin-left: auto; font-size: .78rem; font-weight: 800; color: var(--text); }
+.signal-teams { font-size: .9rem; font-weight: 700; line-height: 1.3; }
+.signal-metrics { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: .7rem; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.signal-metrics b { color: var(--text); }
+.signal-metrics b.plus { color: #86efac; }
+.signal-metrics b.minus { color: #fca5a5; }
+@media (max-width: 720px) {
+  .signals-grid { grid-template-columns: 1fr; gap: 8px; }
+  .signals-head h2 { font-size: .78rem; }
+  .signals-note { font-size: .66rem; }
+  .signal-metrics { gap: 5px 10px; font-size: .66rem; }
+}

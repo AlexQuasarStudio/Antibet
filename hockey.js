@@ -30,6 +30,9 @@
     matches: $('#hk-matches'),
     featuresView: $('#hk-features-view'),
     featureTables: $('#hk-feature-tables'),
+    signalsView: $('#hk-signals-view'),
+    signalsList: $('#hk-signals-list'),
+    signalsSummary: $('#hk-signals-summary'),
     reportView: $('#hk-report-view'),
     reportTitle: $('#hk-report-title'),
     reportProgress: $('#hk-report-progress-text'),
@@ -858,6 +861,57 @@
     el.historyBox.innerHTML = `<h3>Запечённая история</h3><p>В файле <code>data/hockey-history.json</code>: <b>${state.bakedIds.size}</b> матчей${state.historyMeta && state.historyMeta.days ? ` · ${state.historyMeta.days} дней` : ''}.</p><p>Новые завершённые матчи сохраняются в этом браузере и добавляются к истории: <b>${state.extra.length}</b>.</p><p class="express-note">RHL — виртуальный хоккей. Тоталы и вероятности — оценка по истории; ставки связаны с риском.</p>`;
   }
 
+  /* ---------- сигналы ---------- */
+
+  function renderHockeySignals() {
+    if (!el.signalsList) return;
+    const divKey = state.active;
+    const sum = divisionSummary(divKey);
+    const results = [];
+    for (const m of (currentDayMatches(divKey) || [])) {
+      if (m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
+      const model = modelForMatch(m, divKey);
+      const candidates = [
+        ...[5.5, 6.5, 7.5, 8.5, 9.5].map((l) => ({ key: `o${l}`, label: `ТБ ${l}`, prob: model.pOver[l], base: sum.over[l], tone: 'hot' })),
+        { key: 'btts', label: 'Обе забьют', prob: model.pBtts, base: sum.btts, tone: 'accent' },
+        { key: 'home', label: 'Победа хозяев', prob: model.home, base: sum.hw, tone: 'first' },
+        { key: 'away', label: 'Победа гостей', prob: model.away, base: sum.aw, tone: 'first' },
+      ];
+      for (const c of candidates) {
+        if (!(c.prob > 0 && c.prob < 1) || !(c.base > 0)) continue;
+        const pp = (c.prob - c.base) * 100;
+        const ev = (c.prob / c.base - 1) * 100;
+        if (!(ev > 0)) continue;
+        results.push({ m, c, pp, ev, fair: 1 / c.prob, odds: 1 / c.prob / ODDS_MARGIN });
+      }
+    }
+    results.sort((a, b) => (b.ev - a.ev) || (b.pp - a.pp));
+    const liveCount = results.filter((r) => r.m.status === 'live').length;
+    if (el.signalsSummary) el.signalsSummary.textContent = results.length
+      ? `${liveCount ? 'LIVE · ' : ''}${results.length} сигналов · ${divName(divKey)} · модель к исторической частоте, не реальная линия BetBoom`
+      : `Модельных сигналов с положительным перевесом пока нет · ${divName(divKey)}`;
+    if (!results.length) {
+      el.signalsList.innerHTML = `<div class="empty-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 18V9m5 9V5m5 13v-7m5 7V8" stroke-linecap="round"/></svg><p>Нет активных сигналов. Проверьте ближайшие матчи или обновите данные.</p></div>`;
+      return;
+    }
+    el.signalsList.innerHTML = results.slice(0, 60).map(({ m, c, pp, ev, fair, odds }) => `
+      <article class="feature-card signal-card tone-${c.tone}">
+        <div class="signal-head">
+          <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>
+          ${m.status === 'live' ? '<span class="match-status live">LIVE</span>' : '<span class="match-status scheduled">Предстоит</span>'}
+          <span class="signal-label">${escapeHtml(c.label)}</span>
+        </div>
+        <div class="signal-teams">${escapeHtml(m.home)} — ${escapeHtml(m.away)}</div>
+        <div class="signal-metrics">
+          <span>P <b>${pct(c.prob)}</b></span>
+          <span>Fair <b>${fair.toFixed(2)}</b></span>
+          <span>Кэф* <b>${odds.toFixed(2)}</b></span>
+          <span>Перевес <b class="${pp >= 0 ? 'plus' : 'minus'}">${pp >= 0 ? '+' : ''}${pp.toFixed(1)} п.п.</b></span>
+          <span>EV <b class="${ev >= 0 ? 'plus' : 'minus'}">${ev >= 0 ? '+' : ''}${ev.toFixed(1)}%</b></span>
+        </div>
+      </article>`).join('');
+  }
+
   /* ---------- общий рендер ---------- */
 
   function scheduleRender() {
@@ -869,6 +923,7 @@
     if (!state.view) return;
     renderSummary();
     renderTabs();
+    if (el.signalsView) el.signalsView.hidden = true;
     if (state.view === 'matches') {
       el.matches.hidden = false; el.featuresView.hidden = true; el.reportView.hidden = true;
       el.matches.style.display = '';
@@ -877,6 +932,11 @@
       el.matches.hidden = true; el.matches.style.display = 'none';
       el.featuresView.hidden = false; el.reportView.hidden = true;
       renderFeatures();
+    } else if (state.view === 'signals') {
+      el.matches.hidden = true; el.matches.style.display = 'none';
+      el.featuresView.hidden = true; el.reportView.hidden = true;
+      if (el.signalsView) el.signalsView.hidden = false;
+      renderHockeySignals();
     } else {
       el.matches.hidden = true; el.matches.style.display = 'none';
       el.featuresView.hidden = true; el.reportView.hidden = false;

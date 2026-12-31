@@ -91,7 +91,10 @@ const els = {
   viewTabs: document.querySelectorAll('.view-tab'),
   viewMatches: $('#matches'),
   viewFeatures: $('#features-view'),
+  viewSignals: $('#signals-view'),
   viewReport: $('#report-view'),
+  signalsList: $('#signals-list'),
+  signalsSummary: $('#signals-summary'),
   statusFilterChips: document.querySelectorAll('#status-filters .filter-chip'),
   teamFilter: $('#team-filter'),
   matchPeriod: $('#match-period'),
@@ -1142,7 +1145,7 @@ function analyzeMatchForBetting(m, allMatches, baselines) {
   }
   const tags = candidates.filter((t) => t.strong && t.prob > 0 && t.prob < 1).sort((a, b) => b.prob - a.prob).slice(0, 4);
   return {
-    model, pUnder45h1, pUnder35h1, pOver45, pOver55, pOver25h1, pOver25h2, pBtts, tags, live,
+    model, pUnder45h1, pUnder35h1, pOver45, pOver55, pOver25h1, pOver25h2, pBtts, candidates, tags, live,
   };
 }
 
@@ -2628,6 +2631,7 @@ function setView(view) {
   if (tabsEl) tabsEl.style.display = '';
   const filterbar = document.getElementById('filterbar');
   if (filterbar) filterbar.hidden = view !== 'matches';
+  if (els.viewSignals) els.viewSignals.hidden = true;
   if (view === 'matches') {
     els.viewMatches.hidden = false;
     if (els.viewFeatures) els.viewFeatures.hidden = true;
@@ -2640,6 +2644,14 @@ function setView(view) {
     if (els.viewFeatures) els.viewFeatures.hidden = false;
     if (els.expressBox) els.expressBox.hidden = true;
     renderMatches();
+  } else if (view === 'signals') {
+    els.viewMatches.hidden = true;
+    if (els.viewFeatures) els.viewFeatures.hidden = true;
+    els.viewReport.hidden = true;
+    if (els.featureTables) els.featureTables.hidden = true;
+    if (els.expressBox) els.expressBox.hidden = true;
+    if (els.viewSignals) els.viewSignals.hidden = false;
+    renderSignals();
   } else {
     els.viewMatches.hidden = true;
     if (els.viewFeatures) els.viewFeatures.hidden = true;
@@ -2790,6 +2802,7 @@ function sortMatchesInPlace(matches) {
 }
 
 function renderMatchesNow() {
+  if (state.view === 'signals') { renderSignals(); return; }
   const entry = state.divisions.get(state.activeDivision);
   const dayMatches = entry ? entry.matches : [];
   const matches = collectPeriodMatchesForActive();
@@ -2959,6 +2972,48 @@ function renderMatchesNow() {
 
 function renderMatches() {
   lockPageScroll(renderMatchesNow);
+}
+
+function renderSignals() {
+  if (!els.signalsList) return;
+  const div = CONFIG.divisions.find((d) => d.key === state.activeDivision);
+  const matches = computeDivisionMatches();
+  const allMatches = computeCachedDivisionMatches();
+  const baselines = computeMarketBaselines(allMatches);
+  const signals = [];
+  for (const m of matches) {
+    if (m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
+    const a = analyzeMatchForBetting(m, allMatches, baselines);
+    for (const t of (a.candidates || [])) {
+      if (!t || !t.edge || !(t.edge.ev > 0) || !(t.prob > 0) || !(t.prob < 1)) continue;
+      signals.push({ m, t, live: m.status === 'live' });
+    }
+  }
+  signals.sort((x, y) => (y.t.edge.ev - x.t.edge.ev) || (y.t.edge.pp - x.t.edge.pp));
+  const summary = els.signalsSummary;
+  if (summary) summary.textContent = signals.length
+    ? `${signals.filter((s) => s.live).length ? 'LIVE · ' : ''}${signals.length} сигналов · активный дивизион ${div ? div.name : '—'} · перевес к исторической частоте, не реальная линия BetBoom`
+    : `Модельных сигналов с положительным перевесом пока нет · ${div ? div.name : '—'}`;
+  if (!signals.length) {
+    els.signalsList.innerHTML = `<div class="empty-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 18V9m5 9V5m5 13v-7m5 7V8" stroke-linecap="round"/></svg><p>Нет активных сигналов. Проверьте ближайшие матчи или обновите данные.</p></div>`;
+    return;
+  }
+  els.signalsList.innerHTML = signals.slice(0, 60).map(({ m, t, live }) => `
+    <article class="feature-card signal-card tone-${t.tone}" data-match-id="${escapeAttr(m.id)}">
+      <div class="signal-head">
+        <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>
+        ${live ? '<span class="match-status live">LIVE</span>' : '<span class="match-status scheduled">Предстоит</span>'}
+        <span class="signal-label">${escapeHtml(t.label)}</span>
+      </div>
+      <div class="signal-teams">${escapeHtml(m.home)} — ${escapeHtml(m.away)}</div>
+      <div class="signal-metrics">
+        <span>P <b>${Math.round(t.prob * 100)}%</b></span>
+        <span>Fair <b>${t.fair.toFixed(2)}</b></span>
+        <span>Кэф* <b>${t.odds.toFixed(2)}</b></span>
+        <span>Перевес <b class="${t.edge.pp >= 0 ? 'plus' : 'minus'}">${t.edge.pp >= 0 ? '+' : ''}${t.edge.pp.toFixed(1)} п.п.</b></span>
+        <span>EV <b class="${t.edge.ev >= 0 ? 'plus' : 'minus'}">${t.edge.ev >= 0 ? '+' : ''}${t.edge.ev.toFixed(1)}%</b></span>
+      </div>
+    </article>`).join('');
 }
 
 /* Граница голов первого тайма: сколько первых чипов — это 1-й тайм.

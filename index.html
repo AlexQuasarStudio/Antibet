@@ -7,7 +7,7 @@
   <meta name="description" content="Antibet — живой дашборд футбола 5×5 BudnesLiga и хоккея RHL">
   <title>Antibet — BudnesLiga 5×5</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg?v=20261231-1">
-  <link rel="stylesheet" href="styles.css?v=20261231-7">
+  <link rel="stylesheet" href="styles.css?v=20261231-8">
 </head>
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
@@ -93,6 +93,7 @@
     <div class="view-switch" role="tablist" aria-label="Режим">
       <button class="view-tab active" data-view="matches" role="tab" aria-selected="true">Матчи</button>
       <button class="view-tab" data-view="features" role="tab" aria-selected="false">Особенности</button>
+      <button class="view-tab" data-view="signals" role="tab" aria-selected="false">Сигналы</button>
       <button class="view-tab" data-view="report" role="tab" aria-selected="false">Отчёт и ставки</button>
     </div>
 
@@ -126,6 +127,14 @@
 
     <section id="features-view" class="features-view" hidden aria-label="Особенности матчей">
       <section id="feature-tables" class="feature-tables" aria-label="Подборки матчей по особенностям"></section>
+    </section>
+
+    <section id="signals-view" class="signals-view" hidden aria-label="Сигналы">
+      <div class="signals-head">
+        <h2>Сигналы</h2>
+        <span id="signals-summary" class="signals-note">Модельные сигналы по текущим матчам</span>
+      </div>
+      <div id="signals-list" class="signals-grid"></div>
     </section>
 
     <section id="matches" class="matches" aria-live="polite"></section>
@@ -185,6 +194,7 @@
     <div class="view-switch" role="tablist" aria-label="Раздел хоккея">
       <button class="hk-view-tab active" data-hk-view="matches" type="button" role="tab" aria-selected="true">Матчи</button>
       <button class="hk-view-tab" data-hk-view="features" type="button" role="tab" aria-selected="false">Особенности</button>
+      <button class="hk-view-tab" data-hk-view="signals" type="button" role="tab" aria-selected="false">Сигналы</button>
       <button class="hk-view-tab" data-hk-view="report" type="button" role="tab" aria-selected="false">Отчёт</button>
     </div>
 
@@ -211,6 +221,13 @@
     <section id="hk-matches" class="matches" aria-live="polite"></section>
     <section id="hk-features-view" class="features-view" hidden>
       <section id="hk-feature-tables" class="feature-tables"></section>
+    </section>
+    <section id="hk-signals-view" class="signals-view" hidden aria-label="Сигналы RHL">
+      <div class="signals-head">
+        <h2>Сигналы RHL</h2>
+        <span id="hk-signals-summary" class="signals-note">Модельные сигналы по текущим матчам</span>
+      </div>
+      <div id="hk-signals-list" class="signals-grid"></div>
     </section>
     <section id="hk-report-view" class="report" hidden>
       <div class="report-head">
@@ -244,8 +261,8 @@
     <span>Данные: <a href="https://bigsports.ru" target="_blank" rel="noopener noreferrer">bigsports.ru</a> — прямая выборка из API дивизионов</span>
   </footer>
 
-  <script src="app.js?v=20261231-8"></script>
-  <script src="hockey.js?v=20261231-4"></script>
-  <script src="export.js?v=20261231-3"></script>
+  <script src="app.js?v=20261231-9"></script>
+  <script src="hockey.js?v=20261231-5"></script>
+  <script src="export.js?v=20261231-4"></script>
 </body>
 </html>

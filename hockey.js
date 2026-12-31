@@ -471,10 +471,22 @@
     { key: 'o75', tone: 'hot', title: 'ТБ 7.5 в матче', pass: (r) => r.total > 7.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 8 голов или больше' },
     { key: 'o85', tone: 'hot', title: 'ТБ 8.5 в матче', pass: (r) => r.total > 8.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 9 голов или больше' },
     { key: 'o95', tone: 'hot', title: 'ТБ 9.5 в матче', pass: (r) => r.total > 9.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 10 голов или больше' },
+    { key: 'tm65', tone: 'calm', title: 'ТМ 6.5 в матче', pass: (r) => r.total < 6.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 6 голов или меньше' },
+    { key: 'tm75', tone: 'calm', title: 'ТМ 7.5 в матче', pass: (r) => r.total < 7.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 7 голов или меньше' },
+    { key: 'tm85', tone: 'calm', title: 'ТМ 8.5 в матче', pass: (r) => r.total < 8.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 8 голов или меньше' },
+    { key: 'tm95', tone: 'calm', title: 'ТМ 9.5 в матче', pass: (r) => r.total < 9.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 9 голов или меньше' },
+    { key: 'tm105', tone: 'calm', title: 'ТМ 10.5 в матче', pass: (r) => r.total < 10.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 10 голов или меньше' },
+    { key: 'notDraw', tone: 'first', title: 'Не ничья', pass: (r) => !r.draw, fact: (r) => r.draw ? 'Ничья' : 'Есть победитель', desc: 'матч заканчивается победой одной из команд' },
+    { key: 'homeWin', tone: 'first', title: 'Победа хозяев', pass: (r) => r.homeWin, fact: (r) => `Хозяева: ${r.m.homeScore}`, desc: 'побеждает домашняя команда' },
     { key: 'btts', tone: 'accent', title: 'Обе забьют', pass: (r) => r.btts, fact: () => 'Да', desc: 'обе команды забросили хотя бы по шайбе' },
+    { key: 'noBtts', tone: 'accent', title: 'Одна команда не забьёт', pass: (r) => !r.btts, fact: (r) => `Счёт: ${r.m.homeScore}:${r.m.awayScore}`, desc: 'хотя бы одна команда остаётся без шайбы' },
+    { key: 'bttsO75', tone: 'hot', title: 'Обе забьют и ТБ 7.5', pass: (r) => r.btts && r.total > 7.5, fact: (r) => `Тотал: ${r.total}`, desc: 'обе забросили, а тотал больше 7.5' },
+    { key: 'bttsU85', tone: 'calm', title: 'Обе забьют и ТМ 8.5', pass: (r) => r.btts && r.total < 8.5, fact: (r) => `Тотал: ${r.total}`, desc: 'обе забросили, но тотал меньше 8.5' },
     { key: 'awayWin', tone: 'first', title: 'Победа гостей', pass: (r) => r.awayWin, fact: (r) => `Гости: ${r.m.awayScore}`, desc: 'гостевая команда побеждает' },
     { key: 'close', tone: 'calm', title: 'Разница ≤ 2 голов', pass: (r) => r.diff <= 2, fact: (r) => `Разница: ${r.diff}`, desc: 'упорный матч с разницей в 2 шайбы или меньше' },
+    { key: 'margin3', tone: 'hot', title: 'Разница ≥ 3 голов', pass: (r) => r.diff >= 3, fact: (r) => `Разница: ${r.diff}`, desc: 'уверенная победа с разницей в 3 шайбы или больше' },
     { key: 'odd', tone: 'calm', title: 'Нечётный тотал', pass: (r) => r.total % 2 === 1, fact: (r) => `Тотал: ${r.total}`, desc: 'суммарно в матче нечётное число голов' },
+    { key: 'even', tone: 'calm', title: 'Чётный тотал', pass: (r) => r.total % 2 === 0, fact: (r) => `Тотал: ${r.total}`, desc: 'суммарно в матче чётное число голов' },
   ];
 
   function featureRow(m, day) {
@@ -483,7 +495,9 @@
       m, day: day || m.day,
       total,
       btts: m.homeScore > 0 && m.awayScore > 0,
+      homeWin: m.homeScore > m.awayScore,
       awayWin: m.awayScore > m.homeScore,
+      draw: m.homeScore === m.awayScore,
       diff: Math.abs(m.homeScore - m.awayScore),
       periods: periodsFromScore(m),
     };

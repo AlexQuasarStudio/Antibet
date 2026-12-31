@@ -64,6 +64,10 @@ const state = {
   detailsBusy: false, // идёт фоновая загрузка деталей — не перезапускать её автоопросом
   pollTick: 0,
   walletForm: null, // выбранный матч/рынок/сумма в кошельке — переживает автообновление
+  pageLoadedAt: Date.now(),
+  hiddenAt: null,
+  featurePeriod: 'day', // 'day' | 'week' | 'month'
+  lastRefreshAnimAt: 0,
 };
 
 /* ---------- DOM ---------- */
@@ -85,6 +89,7 @@ const els = {
   featureTables: $('#feature-tables'),
   viewTabs: document.querySelectorAll('.view-tab'),
   viewMatches: $('#matches'),
+  viewFeatures: $('#features-view'),
   viewReport: $('#report-view'),
   statusFilterChips: document.querySelectorAll('#status-filters .filter-chip'),
   teamFilter: $('#team-filter'),
@@ -376,6 +381,12 @@ function betEvaluate(bet) {
    Голы команд и таймов смотрятся по завершённым матчам (кэшированные дни + текущий). */
 
 const ODDS_MARGIN = 1.08; // 8% букмекерской маржи
+const BASELINE_BLEND = 0.65; // калибровка модели к фактической частоте рынка (команды тасуются ежедневно)
+
+function blendWithBaseline(prob, baseline) {
+  if (prob == null || baseline == null || !(baseline > 0)) return prob;
+  return prob * (1 - BASELINE_BLEND) + baseline * BASELINE_BLEND;
+}
 
 function oddsFromProb(p) {
   if (!(p > 0)) return 99;
@@ -404,6 +415,7 @@ function computeMarketBaselines(matches) {
     totalsMatch: {}, totalsH1: {}, totalsH2: {},
     teamHome: {}, teamAway: {},
     bttsYes: 0,
+    firstGoalN: 0, firstGoalWins: 0,
   };
   const matchLines = [3.5, 4.5, 5.5, 6.5];
   const halfLines = [1.5, 2.5, 3.5, 4.5];
@@ -419,6 +431,12 @@ function computeMarketBaselines(matches) {
     else if (m.homeScore === m.awayScore) raw.outcomes.draw += 1;
     else raw.outcomes.away += 1;
     if (m.homeScore > 0 && m.awayScore > 0) raw.bttsYes += 1;
+    const fg = firstGoal(m);
+    if (fg && fg.team) {
+      raw.firstGoalN += 1;
+      const winner = m.homeScore > m.awayScore ? m.home : m.homeScore < m.awayScore ? m.away : null;
+      if (winner && fg.team === winner) raw.firstGoalWins += 1;
+    }
     for (const l of matchLines) if (total > l) raw.totalsMatch[l] += 1;
     for (const l of teamLines) {
       if (m.homeScore > l) raw.teamHome[l] += 1;
@@ -473,6 +491,7 @@ function computeMarketBaselines(matches) {
     teamHome: norm(raw.teamHome, raw.n),
     teamAway: norm(raw.teamAway, raw.n),
     bttsYes: prob(raw.bttsYes, raw.n),
+    firstWin: prob(raw.firstGoalWins, raw.firstGoalN),
   };
 }
 
@@ -492,6 +511,10 @@ function baselinePickProb(market, line, pick, baselines) {
   if (market === 'btts') {
     if (baselines.bttsYes == null) return null;
     return pick === 'yes' ? baselines.bttsYes : 1 - baselines.bttsYes;
+  }
+  if (market === 'first_scorer') {
+    if (baselines.firstWin == null) return null;
+    return pick === 'yes' ? baselines.firstWin : 1 - baselines.firstWin;
   }
   if (market === 'team_home' || market === 'team_away') {
     const src = market === 'team_home' ? baselines.teamHome : baselines.teamAway;
@@ -730,8 +753,35 @@ function buildGoalMarkets(model, homeName, awayName, baselines) {
       });
     }
   }
+  if (baselines && !model.live) {
+    const threeWay = new Set(['1x2', 'h1_1x2', 'h2_1x2']);
+    for (const mk of markets) {
+      if (mk.key === 'double_chance') continue;
+      if (threeWay.has(mk.key)) {
+        const mixed = mk.picks.map((pk) => blendWithBaseline(pk.prob, baselinePickProb(mk.key, mk.line, pk.key, baselines)));
+        const sum = mixed.reduce((a, b) => a + (b || 0), 0);
+        if (sum > 0) mk.picks.forEach((pk, i) => { pk.prob = mixed[i] / sum; });
+      } else {
+        const main = mk.picks.find((pk) => pk.key === 'over' || pk.key === 'yes') || mk.picks[0];
+        const other = mk.picks.find((pk) => pk !== main);
+        const b = blendWithBaseline(main.prob, baselinePickProb(mk.key, mk.line, main.key, baselines));
+        if (b != null) {
+          main.prob = b;
+          if (other) other.prob = 1 - b;
+        }
+      }
+    }
+    const oneXtwo = markets.find((mk) => mk.key === '1x2');
+    const dc = markets.find((mk) => mk.key === 'double_chance');
+    if (oneXtwo && dc) {
+      const [home, draw, away] = oneXtwo.picks.map((pk) => pk.prob);
+      const vals = { '1X': home + draw, '12': home + away, 'X2': draw + away };
+      for (const pk of dc.picks) if (vals[pk.key] != null) pk.prob = vals[pk.key];
+    }
+  }
   for (const mk of markets) {
     for (const pk of mk.picks) {
+      pk.odds = oddsFromProb(pk.prob);
       pk.fair = fairOddsFromProb(pk.prob);
       pk.edge = baselines ? edgeStats(pk.prob, baselinePickProb(mk.key, mk.line, pk.key, baselines)) : null;
     }
@@ -918,6 +968,23 @@ function buildTeamForms(teams, matches) {
   return map;
 }
 
+function firstScorerWinProbability(m, forms, baselines) {
+  const base = baselines && baselines.firstWin != null ? baselines.firstWin : 0.629;
+  const hf = forms && forms.get(m.home);
+  const af = forms && forms.get(m.away);
+  const firstRate = (f) => (f && f.n >= 3 && f.firsts > 0 ? f.firstRate / 100 : 0.5);
+  const hp = Math.max(0.05, Math.min(0.95, firstRate(hf)));
+  const ap = Math.max(0.05, Math.min(0.95, firstRate(af)));
+  const pHomeFirst = hp / (hp + ap || 1);
+  const winRate = (f) => {
+    if (!f || !f.firsts) return base;
+    const r = Math.max(0, Math.min(1, f.firstWinRate / 100));
+    const weight = Math.min(1, f.firsts / 8);
+    return base + weight * (r - base);
+  };
+  return Math.max(0.35, Math.min(0.9, pHomeFirst * winRate(hf) + (1 - pHomeFirst) * winRate(af)));
+}
+
 /* Лайв-коррекция: пересчитывает ожидания и вероятности по текущему счёту
    и прошедшему времени матча (2 тайма по 12 минут). */
 const HALF_MINUTES = 12;
@@ -977,6 +1044,7 @@ function liveProjection(m, baseModel) {
 
   const pOverRem = (line, current, lambda) => 1 - poissonCdf(Math.floor(line - current), lambda);
   const pUnderH1 = secondHalf ? (h1Total <= 4 ? 1 : 0) : poissonCdf(4 - h1Total, l1Rem);
+  const pUnder35H1 = secondHalf ? (h1Total <= 3 ? 1 : 0) : poissonCdf(3 - h1Total, l1Rem);
   const pOver25h1 = secondHalf ? (h1Total > 2.5 ? 1 : 0) : (1 - poissonCdf(Math.floor(2.5 - h1Total), l1Rem));
   const pOver25h2 = pOverRem(2.5, h2Total, l2Rem);
   const pHomeScores = curHome > 0 ? 1 : 1 - Math.exp(-lHomeRem);
@@ -1006,6 +1074,7 @@ function liveProjection(m, baseModel) {
     projHome: curHome + lHomeRem,
     projAway: curAway + lAwayRem,
     pUnder45h1: pUnderH1,
+    pUnder35h1: pUnder35H1,
     pOver45: pOverRem(4.5, curTotal, remTotalLambda),
     pOver55: pOverRem(5.5, curTotal, remTotalLambda),
     pOver25h1, pOver25h2, pBtts,
@@ -1038,14 +1107,26 @@ function analyzeMatchForBetting(m, allMatches, baselines) {
       };
     }
   }
-  const pUnder45h1 = live ? live.pUnder45h1 : poissonCdf(4, baseModel.lambda1);
-  const pOver45 = live ? live.pOver45 : poissonOver(4.5, baseModel.lambdaTotal);
-  const pOver55 = live ? live.pOver55 : poissonOver(5.5, baseModel.lambdaTotal);
-  const pOver25h1 = live ? live.pOver25h1 : poissonOver(2.5, baseModel.lambda1);
-  const pOver25h2 = live ? live.pOver25h2 : poissonOver(2.5, baseModel.lambda2);
-  const pBtts = live ? live.pBtts : (1 - poissonPmf(0, baseModel.lambdaHome)) * (1 - poissonPmf(0, baseModel.lambdaAway));
+  const cal = (p, market, line, pick) => (live || !baseStats)
+    ? p
+    : blendWithBaseline(p, baselinePickProb(market, line, pick, baseStats));
+  const pUnder45h1 = cal(live ? live.pUnder45h1 : poissonCdf(4, baseModel.lambda1), 'total_h1', 4.5, 'under');
+  const pUnder35h1 = cal(live ? live.pUnder35h1 : poissonCdf(3, baseModel.lambda1), 'total_h1', 3.5, 'under');
+  const pOver45 = cal(live ? live.pOver45 : poissonOver(4.5, baseModel.lambdaTotal), 'total_match', 4.5, 'over');
+  const pOver55 = cal(live ? live.pOver55 : poissonOver(5.5, baseModel.lambdaTotal), 'total_match', 5.5, 'over');
+  const pOver25h1 = cal(live ? live.pOver25h1 : poissonOver(2.5, baseModel.lambda1), 'total_h1', 2.5, 'over');
+  const pOver25h2 = cal(live ? live.pOver25h2 : poissonOver(2.5, baseModel.lambda2), 'total_h2', 2.5, 'over');
+  const pBtts = cal(live ? live.pBtts : (1 - poissonPmf(0, baseModel.lambdaHome)) * (1 - poissonPmf(0, baseModel.lambdaAway)), 'btts', undefined, 'yes');
+  if (!live && baseStats && baseStats.outcomes) {
+    const raw = [model.pHome, model.pDraw, model.pAway];
+    const base = [baseStats.outcomes.home, baseStats.outcomes.draw, baseStats.outcomes.away];
+    const mixed = raw.map((p, i) => blendWithBaseline(p, base[i]));
+    const sum = mixed.reduce((a, b) => a + (b || 0), 0);
+    if (sum > 0) model = { ...model, pHome: mixed[0] / sum, pDraw: mixed[1] / sum, pAway: mixed[2] / sum };
+  }
   const candidates = [
     { key: 'h1u45', label: '1Т ≤ 4', prob: pUnder45h1, strong: pUnder45h1 >= 0.93, tone: 'calm', market: 'total_h1', line: 4.5, pick: 'under' },
+    { key: 'h1u35', label: '1Т ≤ 3', prob: pUnder35h1, strong: pUnder35h1 >= 0.82, tone: 'calm', market: 'total_h1', line: 3.5, pick: 'under' },
     { key: 'o45', label: 'ТБ 4.5', prob: pOver45, strong: pOver45 >= 0.78, tone: 'hot', market: 'total_match', line: 4.5, pick: 'over' },
     { key: 'o55', label: 'ТБ 5.5', prob: pOver55, strong: pOver55 >= 0.58, tone: 'hot', market: 'total_match', line: 5.5, pick: 'over' },
     { key: 'btts', label: 'Обе забьют', prob: pBtts, strong: pBtts >= 0.95, tone: 'accent', market: 'btts', pick: 'yes' },
@@ -1059,7 +1140,7 @@ function analyzeMatchForBetting(m, allMatches, baselines) {
   }
   const tags = candidates.filter((t) => t.strong && t.prob > 0 && t.prob < 1).sort((a, b) => b.prob - a.prob).slice(0, 4);
   return {
-    model, pUnder45h1, pOver45, pOver55, pOver25h1, pOver25h2, pBtts, tags, live,
+    model, pUnder45h1, pUnder35h1, pOver45, pOver55, pOver25h1, pOver25h2, pBtts, tags, live,
   };
 }
 
@@ -1124,25 +1205,255 @@ function matchForecastHtml(m, analysis, forms, isNext) {
   return forecast + (isNext ? teamCompareHtml(m, hf, af) : '');
 }
 
-function renderFeatureTables(matches, analyses, baselines) {
+function featureDateShift(dateStr, deltaDays) {
+  const d = new Date(`${dateStr}T00:00:00Z`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().slice(0, 10);
+}
+
+function featureDaysWindow(period, endDay) {
+  const count = period === 'month' ? 30 : 7;
+  const days = [];
+  for (let i = count - 1; i >= 0; i--) days.push(featureDateShift(endDay, -i));
+  return days;
+}
+
+function featurePeriodNavHtml(period) {
+  const cur = period || state.featurePeriod || 'day';
+  const item = (key, label) => `<button type="button" class="feature-period-btn${cur === key ? ' active' : ''}" data-feature-period="${key}" role="tab" aria-selected="${cur === key ? 'true' : 'false'}">${label}</button>`;
+  return `<div class="feature-periods" role="tablist" aria-label="Период подборок">${item('day', 'День')}${item('week', 'Неделя')}${item('month', 'Месяц')}</div>`;
+}
+
+function featurePanelDefs() {
+  return [
+    { key: 'h1u35', tone: 'calm', title: '1-й тайм ≤ 3 голов', pass: (r) => r.h1 != null && r.h1 <= 3, eligible: (r) => r.h1 != null, fact: (r) => `1Т: ${r.h1}`, desc: 'в первом тайме 3 гола или меньше' },
+    { key: 'h1u45', tone: 'calm', title: '1-й тайм ≤ 4 голов', pass: (r) => r.h1 != null && r.h1 <= 4, eligible: (r) => r.h1 != null, fact: (r) => `1Т: ${r.h1}`, desc: 'в первом тайме 4 гола или меньше' },
+    { key: 'firstWin', tone: 'first', title: 'Победа первого забившего', pass: (r) => r.firstWin === true, eligible: (r) => r.firstTeam != null, fact: (r) => `Первый гол: ${r.firstTeam || '—'}`, desc: 'команда, открывшая счёт, выигрывает матч' },
+    { key: 'leaderWin', tone: 'accent', title: 'Лидерство после первого тайма', pass: (r) => r.leaderWin === true, eligible: (r) => r.leaderTeam != null, fact: (r) => r.leaderTeam ? `Лидер: ${r.leaderTeam}` : 'После 1Т ничья', desc: 'команда, ведущая после 1-го тайма, выигрывает матч' },
+    { key: 'comebackWin', tone: 'first', title: 'Отыгрыш после первого гола', pass: (r) => r.comebackWin === true, eligible: (r) => r.firstTeam != null, fact: (r) => r.firstTeam ? `Первый гол: ${r.firstTeam}` : 'Гола не было', desc: 'команда пропустила первой и всё равно победила' },
+    { key: 'o45', tone: 'hot', title: 'ТБ 4.5 в матче', pass: (r) => r.total > 4.5, eligible: () => true, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 5 голов или больше' },
+    { key: 'o55', tone: 'hot', title: 'ТБ 5.5 в матче', pass: (r) => r.total > 5.5, eligible: () => true, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 6 голов или больше' },
+    { key: 'btts', tone: 'accent', title: 'Обе забьют', pass: (r) => r.btts, eligible: () => true, fact: () => 'Да', desc: 'обе команды забили хотя бы по голу' },
+    { key: 'h2o25', tone: 'hot', title: '2-й тайм ТБ 2.5', pass: (r) => r.h2 != null && r.h2 > 2.5, eligible: (r) => r.h2 != null, fact: (r) => `2Т: ${r.h2}`, desc: 'во втором тайме 3 гола или больше' },
+  ];
+}
+
+function featureRowFromMatch(m, day) {
+  const p = periodSplits(m);
+  const h1 = p[0] ? p[0][0] + p[0][1] : null;
+  const h2 = p[1] ? p[1][0] + p[1][1] : null;
+  const fg = firstGoal(m);
+  const firstIsHome = fg ? (fg.isHome != null ? !!fg.isHome : fg.team === m.home) : null;
+  const firstTeam = fg ? (fg.team || (firstIsHome ? m.home : m.away)) : null;
+  const firstWin = fg && m.homeScore !== m.awayScore
+    ? ((firstIsHome && m.homeScore > m.awayScore) || (!firstIsHome && m.awayScore > m.homeScore))
+    : null;
+  const comebackWin = fg && m.homeScore !== m.awayScore
+    ? ((firstIsHome && m.awayScore > m.homeScore) || (!firstIsHome && m.homeScore > m.awayScore))
+    : false;
+  const p1 = p[0];
+  const leaderDiff = p1 ? p1[0] - p1[1] : null;
+  const leaderTeam = leaderDiff == null || leaderDiff === 0 ? null : leaderDiff > 0 ? m.home : m.away;
+  const leaderWin = leaderTeam
+    ? (leaderTeam === m.home ? m.homeScore > m.awayScore : m.awayScore > m.homeScore)
+    : false;
+  return { m, day: m.day || day || null, h1, h2, total: m.homeScore + m.awayScore, btts: m.homeScore > 0 && m.awayScore > 0, firstTeam, firstWin, comebackWin, leaderTeam, leaderWin };
+}
+
+function featureStats(rows, panel) {
+  const eligible = rows.filter(panel.eligible || (() => true));
+  const passed = rows.filter(panel.pass);
+  return {
+    passed: passed.length,
+    total: rows.length,
+    eligible: eligible.length,
+    rate: eligible.length ? passed.length / eligible.length : null,
+  };
+}
+
+function featureChartSvg(points, panel) {
+  const W = 224, H = 54, pad = 4;
+  const n = points.length || 1;
+  const gap = n > 12 ? 1 : 3;
+  const barW = Math.max(1, (W - pad * 2 - gap * (n - 1)) / n);
+  const bars = points.map((pt, i) => {
+    if (!pt.n || pt.rate == null) return '';
+    const h = Math.max(2, Math.round(pt.rate * (H - pad * 2)));
+    const x = pad + i * (barW + gap);
+    const y = H - pad - h;
+    const label = `${pt.day.slice(8, 10)}.${pt.day.slice(5, 7)}: ${pt.w} из ${pt.n} (${Math.round(pt.rate * 100)}%)`;
+    return `<rect x="${x.toFixed(1)}" y="${y}" width="${barW.toFixed(1)}" height="${h}" rx="${Math.min(2, barW / 2).toFixed(1)}" fill="currentColor" opacity="${pt.rate >= 0.7 ? '0.92' : pt.rate >= 0.5 ? '0.66' : '0.38'}"><title>${escapeHtml(label)}</title></rect>`;
+  }).join('');
+  return `<svg class="feature-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Доля выполненных особенностей по дням: ${escapeAttr(panel.title)}">
+    <line x1="${pad}" y1="${H - pad}" x2="${W - pad}" y2="${H - pad}" stroke="currentColor" stroke-opacity="0.14" stroke-width="1"/>
+    <line x1="${pad}" y1="${Math.round(H / 2)}" x2="${W - pad}" y2="${Math.round(H / 2)}" stroke="currentColor" stroke-opacity="0.09" stroke-width="1" stroke-dasharray="2 3"/>
+    ${bars}
+  </svg>`;
+}
+
+function featureDailyPoints(rows, days, panel) {
+  return days.map((day) => {
+    const dayRows = rows.filter((r) => r.day === day);
+    const eligible = dayRows.filter(panel.eligible || (() => true));
+    const passed = dayRows.filter(panel.pass).length;
+    const total = eligible.length;
+    return { day, n: total, w: passed, rate: total ? passed / total : null };
+  });
+}
+
+function setFeatureTablesEmpty(message) {
   if (!els.featureTables) return;
-  const upcoming = matches.filter((m) => m.status !== 'finished' && analyses.has(m.id));
-  if (!upcoming.length) {
-    els.featureTables.hidden = true;
-    els.featureTables.innerHTML = '';
+  const html = `${featurePeriodNavHtml()}<div class="empty-note feature-empty"><p>${escapeHtml(message)}</p></div>`;
+  if (els.featureTables._html !== html) {
+    els.featureTables.innerHTML = html;
+    els.featureTables._html = html;
+  }
+  els.featureTables.hidden = state.view !== 'features';
+}
+
+function renderFinishedFeatureTables(matches, periodOverride) {
+  const period = periodOverride || state.featurePeriod || 'day';
+  const endDay = state.date || moscowDateInputValue();
+  let rows;
+  let days;
+  if (period === 'day') {
+    const finished = matches.filter((m) => m.status === 'finished' && m.homeScore != null && m.awayScore != null);
+    rows = finished.map((m) => featureRowFromMatch(m, endDay));
+    days = [endDay];
+  } else {
+    days = featureDaysWindow(period, endDay);
+    const set = new Set(days);
+    const seen = new Set();
+    const all = [];
+    for (const m of matches) {
+      if (m.status !== 'finished' || m.homeScore == null || m.awayScore == null) continue;
+      const row = featureRowFromMatch(m, endDay);
+      if (row.day && set.has(row.day) && !seen.has(m.id)) { seen.add(m.id); all.push(row); }
+    }
+    for (const m of (state.historyMatches || [])) {
+      if (!m || m.division !== state.activeDivision || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) continue;
+      if (!m.day || !set.has(m.day) || seen.has(m.id)) continue;
+      seen.add(m.id);
+      all.push(featureRowFromMatch(m, m.day));
+    }
+    rows = all;
+  }
+  if (!rows.length) {
+    setFeatureTablesEmpty(period === 'day' ? 'Нет матчей за выбранный день в этом дивизионе.' : 'За выбранный период в этом дивизионе нет завершённых матчей.');
     return;
   }
+  rows.sort((a, b) => (period === 'day'
+    ? (String(a.m.timeText || '').localeCompare(String(b.m.timeText || '')) || a.m.id - b.m.id)
+    : (String(b.day).localeCompare(String(a.day)) || String(b.m.timeText || '').localeCompare(String(a.m.timeText || '')) || b.m.id - a.m.id)));
+  const panels = featurePanelDefs();
+  const cards = panels.map((panel) => {
+    const stat = featureStats(rows, panel);
+    if (!stat.passed && !stat.eligible) return '';
+    const pct = stat.rate == null ? '—' : `${Math.round(stat.rate * 100)}%`;
+    const countText = `${stat.passed} из ${stat.eligible}${stat.eligible !== stat.total ? ` · всего ${stat.total}` : ''}`;
+    const header = `<div class="feature-card-head"><h3 title="${escapeAttr(panel.desc)}">${panel.title}</h3><span class="feature-rate">${pct} · ${countText}</span></div>`;
+    if (period === 'day') {
+      return `
+        <div class="feature-card tone-${panel.tone}">
+          ${header}
+          <table class="feature-table feature-table-actual">
+            <thead><tr><th>Матч</th><th>Факт</th><th>Счёт</th><th>Статус</th></tr></thead>
+            <tbody>
+              ${rows.map((r) => {
+                const ok = panel.pass(r);
+                return `<tr data-match-id="${r.m.id}" class="${ok ? 'feature-row-pass' : 'feature-row-fail'}" title="${ok ? 'Особенность выполнена' : 'Особенность не выполнена'}">
+                  <td class="ft-match"><span class="ft-time">${escapeHtml(r.m.timeText || '—')}</span><span class="ft-teams" title="${escapeAttr(`${r.m.home} — ${r.m.away}`)}">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
+                  <td>${escapeHtml(panel.fact(r))}</td>
+                  <td class="ft-prob">${r.m.homeScore}:${r.m.awayScore}</td>
+                  <td class="ft-status-cell"><span class="feature-status ${ok ? 'ok' : 'fail'}">${ok ? 'Да' : 'Нет'}</span></td>
+                </tr>`;
+              }).join('')}
+            </tbody>
+          </table>
+        </div>`;
+    }
+    const points = featureDailyPoints(rows, days, panel);
+    return `
+      <div class="feature-card tone-${panel.tone} feature-card-period">
+        ${header}
+        <div class="feature-card-desc">${escapeHtml(panel.desc)}</div>
+        <div class="feature-chart-wrap">
+          ${featureChartSvg(points, panel)}
+          <div class="feature-chart-meta"><span>${days[0].slice(8, 10)}.${days[0].slice(5, 7)}</span><span>доля по дням · 100% = все подходящие матчи</span><span>${days[days.length - 1].slice(8, 10)}.${days[days.length - 1].slice(5, 7)}</span></div>
+        </div>
+        <details class="feature-all">
+          <summary>Все матчи · ${rows.length}</summary>
+          <div class="feature-all-scroll">
+            <table class="feature-table feature-table-actual">
+              <thead><tr><th>Матч</th><th>Факт</th><th>Счёт</th><th>Статус</th></tr></thead>
+              <tbody>
+                ${rows.map((r) => {
+                  const ok = panel.pass(r);
+                  return `<tr class="${ok ? 'feature-row-pass' : 'feature-row-fail'}" title="${ok ? 'Особенность выполнена' : 'Особенность не выполнена'}">
+                    <td class="ft-match"><span class="ft-time">${escapeHtml(`${r.day ? r.day.slice(8, 10) + '.' + r.day.slice(5, 7) : '—'} · ${r.m.timeText || '—'}`)}</span><span class="ft-teams" title="${escapeAttr(`${r.m.home} — ${r.m.away}`)}">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
+                    <td>${escapeHtml(panel.fact(r))}</td>
+                    <td class="ft-prob">${r.m.homeScore}:${r.m.awayScore}</td>
+                    <td class="ft-status-cell"><span class="feature-status ${ok ? 'ok' : 'fail'}">${ok ? 'Да' : 'Нет'}</span></td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </div>`;
+  }).filter(Boolean);
+  if (!cards.length) {
+    setFeatureTablesEmpty('Нет завершённых матчей с подходящими особенностями.');
+    return;
+  }
+  const periodText = period === 'day'
+    ? 'Фактические результаты за выбранный день · показаны все матчи · красным выделены невыполненные · отыгрыш — пропустила первой и победила'
+    : `Фактические результаты за ${period === 'week' ? 'последние 7 дней' : 'последние 30 дней'} · ${days[0]} — ${days[days.length - 1]} · все матчи раскрываются в карточке`;
+  const tablesHtml = `
+    ${featurePeriodNavHtml(period)}
+    <div class="feature-tables-head">
+      <h2>Подборки по особенностям · ${period === 'day' ? 'завершённые матчи' : period === 'week' ? 'неделя' : 'месяц'}</h2>
+      <span class="feature-tables-note">${periodText}</span>
+    </div>
+    <div class="feature-legend" aria-label="Цвета подборок">
+      <span><i class="legend-dot tone-calm"></i>низовой 1-й тайм</span>
+      <span><i class="legend-dot tone-first"></i>первый забивший / отыгрыш</span>
+      <span><i class="legend-dot tone-hot"></i>верховые рынки</span>
+      <span><i class="legend-dot tone-accent"></i>лидерство после 1Т / обе забьют</span>
+    </div>
+    <div class="feature-grid">${cards.join('')}</div>`;
+  if (els.featureTables._html !== tablesHtml) {
+    els.featureTables.innerHTML = tablesHtml;
+    els.featureTables._html = tablesHtml;
+  }
+  els.featureTables.hidden = state.view !== 'features';
+}
+
+function renderFeatureTables(matches, analyses, baselines, forms) {
+  if (!els.featureTables) return;
+  const period = state.featurePeriod || 'day';
+  if (period !== 'day') {
+    renderFinishedFeatureTables(matches, period);
+    return;
+  }
+  const upcoming = matches.filter((m) => m.status !== 'finished' && analyses.has(m.id));
+  if (!upcoming.length) {
+    renderFinishedFeatureTables(matches);
+    return;
+  }
+  const firstWin = (r) => firstScorerWinProbability(r.m, forms, baselines);
   const panels = [
+    { key: 'h1u35', market: 'total_h1', line: 3.5, pick: 'under', title: '1-й тайм ≤ 3 голов', sub: 'ТМ 3.5 в 1-м тайме', metric: (r) => r.a.pUnder35h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda1.toFixed(1)} гола за 1-й тайм`, min: 0.55, tone: 'calm' },
     { key: 'h1u45', market: 'total_h1', line: 4.5, pick: 'under', title: '1-й тайм ≤ 4 голов', sub: 'ТМ 4.5 в 1-м тайме', metric: (r) => r.a.pUnder45h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda1.toFixed(1)} гола за 1-й тайм`, min: 0.8, tone: 'calm' },
+    { key: 'firstWin', market: 'first_scorer', pick: 'yes', title: 'Победа первого забившего', sub: 'кто открыл счёт — тот побеждает', metric: firstWin, note: (r) => `P победы первого забившего`, noteFull: (r) => `Оценка: команда, открывшая счёт, выигрывает примерно в ${Math.round(firstWin(r) * 100)}% случаев`, min: 0.62, tone: 'first' },
     { key: 'o45', market: 'total_match', line: 4.5, pick: 'over', title: 'ТБ 4.5 в матче', sub: 'базовый овер', metric: (r) => r.a.pOver45, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambdaTotal.toFixed(1)} гола за матч`, min: 0.7, tone: 'hot' },
     { key: 'o55', market: 'total_match', line: 5.5, pick: 'over', title: 'ТБ 5.5 в матче', sub: 'высокая результативность', metric: (r) => r.a.pOver55, note: (r) => `≈ ${r.a.model.lambdaTotal.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambdaTotal.toFixed(1)} гола за матч`, min: 0.5, tone: 'hot' },
     { key: 'btts', market: 'btts', pick: 'yes', title: 'Обе забьют', sub: 'BTTS', metric: (r) => r.a.pBtts, note: (r) => `≈ ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, noteFull: (r) => `Ожидаемые голы команд: ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, min: 0.8, tone: 'accent' },
     { key: 'h2o25', market: 'total_h2', line: 2.5, pick: 'over', title: '2-й тайм ТБ 2.5', sub: 'голы во втором тайме', metric: (r) => r.a.pOver25h2, note: (r) => `≈ ${r.a.model.lambda2.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda2.toFixed(1)} гола за 2-й тайм`, min: 0.55, tone: 'hot' },
   ];
   const rowsFor = (panel) => upcoming.map((m) => ({ m, a: analyses.get(m.id) }))
-    .filter((r) => panel.metric(r) >= panel.min)
-    .sort((x, y) => panel.metric(y) - panel.metric(x))
-    .slice(0, 4);
+    .sort((x, y) => panel.metric(y) - panel.metric(x));
   const cards = panels.map((panel) => {
     const rows = rowsFor(panel);
     if (!rows.length) return '';
@@ -1171,21 +1482,27 @@ function renderFeatureTables(matches, analyses, baselines) {
       </div>`;
   }).filter(Boolean);
   if (!cards.length) {
-    els.featureTables.hidden = true;
-    els.featureTables.innerHTML = '';
+    setFeatureTablesEmpty('Сегодня нет матчей, подходящих под пороги подборок. Загляните позже.');
     return;
   }
   const tablesHtml = `
+    ${featurePeriodNavHtml(period)}
     <div class="feature-tables-head">
       <h2>Подборки по особенностям</h2>
-      <span class="feature-tables-note">P — вероятность модели · Кэф* = 1/P/1.08 (fair = 1/P) · Перевес — P модели минус средняя частота рынка по дивизиону, п.п.</span>
+      <span class="feature-tables-note">P — вероятность модели · Кэф* = 1/P/1.08 (fair = 1/P) · Перевес — P модели минус средняя частота рынка по дивизиону, п.п. · «Неделя» и «Месяц» — фактические подборки с графиками</span>
+    </div>
+    <div class="feature-legend" aria-label="Цвета подборок">
+      <span><i class="legend-dot tone-calm"></i>низовой 1-й тайм</span>
+      <span><i class="legend-dot tone-first"></i>первый забивший</span>
+      <span><i class="legend-dot tone-hot"></i>верховые рынки</span>
+      <span><i class="legend-dot tone-accent"></i>обе забьют</span>
     </div>
     <div class="feature-grid">${cards.join('')}</div>`;
   if (els.featureTables._html !== tablesHtml) {
     els.featureTables.innerHTML = tablesHtml;
     els.featureTables._html = tablesHtml;
   }
-  els.featureTables.hidden = state.view !== 'matches';
+  els.featureTables.hidden = state.view !== 'features';
 }
 
 function scrollToMatchCard(matchId) {
@@ -1451,57 +1768,114 @@ function collectUpcomingExpressCandidates() {
   return list;
 }
 
-function pickExpressLeg(match, divMatches, baselines, minEdge = 2) {
-  const baseStats = baselines || computeMarketBaselines(divMatches);
-  const model = goalsModel(match.home, match.away, divMatches, match.id);
-  const markets = buildGoalMarkets(model, match.home, match.away, baseStats);
-  const isOverPick = (mk, pk) => (mk.key === 'btts' ? pk.key === 'yes' : pk.key === 'over');
-  const lineOk = (mk) => (mk.key === 'total_match' ? mk.line >= 4.5 && mk.line <= 5.5 : mk.key === 'total_h2' ? mk.line >= 2.5 : true);
-  const pickFrom = (keys) => {
-    let best = null;
-    for (const mk of markets) {
-      if (!keys.has(mk.key) || !lineOk(mk)) continue;
-      for (const pk of mk.picks) {
-        if (!isOverPick(mk, pk)) continue;
-        if (pk.prob < 0.55 || pk.prob > 0.9) continue;
-        if (pk.odds < 1.18 || pk.odds > 1.9) continue;
-        const edgePp = pk.edge ? pk.edge.pp : null;
-        if (edgePp == null || edgePp < minEdge) continue;
-        const score = edgePp + (pk.prob - 0.55) * 40 - Math.abs(pk.odds - 1.45) * 5;
-        if (!best || score > best.score) best = { mk, pk, score, edgePp };
-      }
-    }
-    return best;
+const FEATURE_EXPRESS_MARKETS = [
+  { panel: 'o45', market: 'total_match', line: 4.5, pick: 'over', title: 'Тотал матча', label: 'ТБ 4.5' },
+  { panel: 'h1u35', market: 'total_h1', line: 3.5, pick: 'under', title: 'Тотал 1-го тайма', label: 'ТМ 3.5' },
+  { panel: 'h2o25', market: 'total_h2', line: 2.5, pick: 'over', title: 'Тотал 2-го тайма', label: 'ТБ 2.5' },
+  { panel: 'o55', market: 'total_match', line: 5.5, pick: 'over', title: 'Тотал матча', label: 'ТБ 5.5' },
+  { panel: 'h1u45', market: 'total_h1', line: 4.5, pick: 'under', title: 'Тотал 1-го тайма', label: 'ТМ 4.5' },
+];
+
+function featureRatesForRows(rows) {
+  const result = {};
+  for (const panel of featurePanelDefs()) {
+    const st = featureStats(rows, panel);
+    result[panel.key] = { rate: st.rate, n: st.eligible, passed: st.passed, total: st.total };
+  }
+  return result;
+}
+
+function computeFeatureExpressContext() {
+  const rowsByDiv = new Map();
+  const seen = new Set();
+  const addRow = (divKey, row) => {
+    if (!divKey || !row || seen.has(row.m.id)) return;
+    seen.add(row.m.id);
+    if (!rowsByDiv.has(divKey)) rowsByDiv.set(divKey, []);
+    rowsByDiv.get(divKey).push(row);
   };
-  return pickFrom(new Set(['total_match'])) || pickFrom(new Set(['total_match', 'total_h2', 'btts']));
+  for (const m of (state.historyMatches || [])) {
+    if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) continue;
+    addRow(m.division, featureRowFromMatch(m, m.day || null));
+  }
+  for (const m of collectAllMatches()) {
+    if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) continue;
+    addRow(m.division, featureRowFromMatch(m, state.date));
+  }
+  const byDiv = new Map();
+  for (const [key, rows] of rowsByDiv) byDiv.set(key, featureRatesForRows(rows));
+  // Локальный день: выбранная дата, иначе последний день истории с достаточно полной выборкой.
+  let localDay = state.date;
+  let localRows = (rowsByDiv.get(state.activeDivision) || []).filter((r) => r.day === state.date);
+  const allToday = [];
+  for (const rows of rowsByDiv.values()) for (const r of rows) if (r.day === state.date) allToday.push(r);
+  localRows = allToday;
+  if (localRows.length < 20) {
+    const counts = new Map();
+    for (const rows of rowsByDiv.values()) for (const r of rows) if (r.day) counts.set(r.day, (counts.get(r.day) || 0) + 1);
+    let bestDay = null;
+    for (const [day, n] of counts) {
+      if (n >= 50 && String(day) < String(state.date) && (!bestDay || String(day) > String(bestDay))) bestDay = day;
+    }
+    if (bestDay) {
+      localDay = bestDay;
+      localRows = [];
+      for (const rows of rowsByDiv.values()) for (const r of rows) if (r.day === bestDay) localRows.push(r);
+    }
+  }
+  return { byDiv, localRates: featureRatesForRows(localRows), localDay, localN: localRows.length };
+}
+
+function pickFeatureExpressLeg(divRates, localRates, avoidPanel) {
+  let best = null;
+  for (const def of FEATURE_EXPRESS_MARKETS) {
+    const base = divRates && divRates[def.panel] ? divRates[def.panel].rate : null;
+    const local = localRates && localRates[def.panel] ? localRates[def.panel] : null;
+    if (base == null) continue;
+    let p = base;
+    if (local && local.rate != null && local.n >= 20) {
+      const w = Math.min(0.35, local.n / (local.n + 80));
+      p = base * (1 - w) + local.rate * w;
+    }
+    const odds = oddsFromProb(p);
+    if (p < 0.55 || p > 0.91 || odds < 1.15 || odds > 1.9) continue;
+    const edgePp = (p - base) * 100;
+    // Локальный сдвиг важнее «слепого» максимума вероятности: если сегодня рынок идёт хуже обычного, ищем другой.
+    const score = p + 2.5 * (p - base) - (def.panel === avoidPanel ? 0.08 : 0);
+    if (!best || score > best.score) {
+      best = {
+        panelKey: def.panel,
+        mk: { key: def.market, line: def.line, title: def.title },
+        pk: { key: def.pick, label: def.label, prob: p, odds, fair: fairOddsFromProb(p) },
+        score,
+        edgePp,
+        feature: true,
+      };
+    }
+  }
+  return best;
 }
 
 function renderExpress() {
   const boxes = [els.expressBox, els.expressBoxReport].filter(Boolean);
   if (!boxes.length) return;
   const upcoming = collectUpcomingExpressCandidates();
-  const ctx = new Map();
-  const getCtx = (divKey) => {
-    if (!ctx.has(divKey)) {
-      const hist = collectDivisionMatchesAllDates(divKey);
-      ctx.set(divKey, { hist, baselines: computeMarketBaselines(hist) });
-    }
-    return ctx.get(divKey);
-  };
+  const context = computeFeatureExpressContext();
+  state.featureExpressMeta = { localDay: context.localDay, localN: context.localN };
   const chosen = [];
   for (const x of upcoming) {
     if (chosen.some((c) => c.divKey === x.divKey)) continue;
-    const c = getCtx(x.divKey);
-    const leg = pickExpressLeg(x.m, c.hist, c.baselines, 2);
+    const rates = context.byDiv.get(x.divKey);
+    const leg = pickFeatureExpressLeg(rates, context.localRates, chosen[0] ? chosen[0].leg.panelKey : null);
     if (leg) chosen.push({ ...x, leg });
     if (chosen.length === 2) break;
   }
-  const showNotice = () => {
+  const showNotice = (message) => {
     const body = `
-      <div class="express-empty">Экспресса с положительным перевесом на ближайшие матчи нет.</div>
-      <div class="express-note">В экспресс попадают только рынки с перевесом ≥ +2 п.п. к средней частоте рынка по дивизиону. Не ставим ради ставки.</div>`;
-    const matchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс дня · 2 дивизиона</h2><span>2 ближайших матча</span></div>${body}`;
-    const reportHtml = `<h3>${svgExpress()}Экспресс дня · 2 дивизиона</h3>${body}`;
+      <div class="express-empty">${escapeHtml(message)}</div>
+      <div class="express-note">Экспресс собирается по особенностям и локальной частоте выбранного дня; сила команд не учитывается. Не ставим ради ставки.</div>`;
+    const matchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h2><span>Команды тасуются ежедневно</span></div>${body}`;
+    const reportHtml = `<h3>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h3>${body}`;
     if (els.expressBox) {
       if (els.expressBox._html !== matchesHtml) { els.expressBox.innerHTML = matchesHtml; els.expressBox._html = matchesHtml; }
       els.expressBox.hidden = state.view !== 'matches';
@@ -1511,7 +1885,8 @@ function renderExpress() {
       els.expressBoxReport.hidden = false;
     }
   };
-  if (chosen.length < 2) { showNotice(); return; }
+  if (!upcoming.length) { showNotice('Предстоящих матчей для экспресса нет. Выберите дату с предстоящими матчами.'); return; }
+  if (chosen.length < 2) { showNotice('Недостаточно истории или подходящих рынков для экспресса по особенностям.'); return; }
   const [t1, t2] = chosen;
   const p1 = t1.leg.pk.prob, p2 = t2.leg.pk.prob;
   const o1 = t1.leg.pk.odds, o2 = t2.leg.pk.odds;
@@ -1527,7 +1902,7 @@ function renderExpress() {
       <div class="express-meta">
         <span>P <b>${Math.round(p * 100)}%</b></span>
         <span>Кэф* <b>${o.toFixed(2)}</b></span>
-        <span>Перевес <b class="${x.leg.edgePp == null ? '' : (x.leg.edgePp >= 0 ? 'plus' : 'minus')}">${escapeHtml(edgeText(x.leg.edgePp))}</b></span>
+        <span title="Сдвиг вероятности к частоте дивизиона за счёт локального дня, п.п.">Локально, п.п. <b class="${x.leg.edgePp == null ? '' : (x.leg.edgePp >= 0 ? 'plus' : 'minus')}">${escapeHtml(edgeText(x.leg.edgePp))}</b></span>
       </div>
     </div>`;
   const body = `
@@ -1537,9 +1912,9 @@ function renderExpress() {
       <span>Кэф* <b>${combOdds.toFixed(2)}</b></span>
       <span>fair <b class="express-fair">${fairComb.toFixed(2)}</b></span>
     </div>
-    <div class="express-note">Оба плеча с перевесом ≥ +2 п.п. Оценка модели с маржой 8%, не реальная линия БК. Для перевеса итог должен быть выше fair ≈ ${fairComb.toFixed(2)}; ставить только если реальный кэф выше.</div>`;
-  const bodyMatchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс дня · 2 дивизиона</h2><span>Ближайшие матчи с перевесом · ${escapeHtml(t1.divName)} + ${escapeHtml(t2.divName)}</span></div>${body}`;
-  const reportHtml = `<h3>${svgExpress()}Экспресс дня · 2 дивизиона</h3>${body}`;
+    <div class="express-note">P — оценка по частоте особенностей (дивизион + локальный день ${escapeHtml(context.localDay || '—')}, ${context.localN} матчей), команды тасуются ежедневно и не учитываются. «Локально» — сдвиг к частоте дивизиона за счёт этого дня, п.п. Оценка с маржой 8%, не реальная линия БК. Ставить только если реальный кэф выше fair ≈ ${fairComb.toFixed(2)}.</div>`;
+  const bodyMatchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h2><span>Локальный день ${escapeHtml(context.localDay || '—')} · ${escapeHtml(t1.divName)} + ${escapeHtml(t2.divName)}</span></div>${body}`;
+  const reportHtml = `<h3>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h3>${body}`;
   if (els.expressBox) {
     if (els.expressBox._html !== bodyMatchesHtml) { els.expressBox.innerHTML = bodyMatchesHtml; els.expressBox._html = bodyMatchesHtml; }
     els.expressBox.hidden = state.view !== 'matches';
@@ -1572,6 +1947,7 @@ async function loadHistoryData() {
       goals: Array.isArray(m.goals) ? m.goals : [],
       events: Array.isArray(m.events) ? m.events : [],
       timeText: m.timeText || null,
+      day: m.day || null,
       logos: m.logos || { home: null, away: null },
     }));
     state.historyLoaded = true;
@@ -1889,12 +2265,14 @@ function renderWallet(matches, allMatches) {
     ? scheduled.map((m) => `<option value="${m.id}"${m.id === selectedMatchId ? ' selected' : ''}>${escapeHtml(m.home)} vs ${escapeHtml(m.away)} · ${escapeHtml(m.timeText || '—')}</option>`).join('')
     : `<option value="">нет предстоящих матчей</option>`;
 
+  const recentBet = state.lastPlacedBet && Date.now() - state.lastPlacedBet.at < 2700 ? state.lastPlacedBet : null;
   els.walletBox.innerHTML = `
     <h3>${svgWallet()}Виртуальные деньги · линия как у BetBoom (виртуальная)</h3>
-    <div class="wallet-balance">
+    <div class="wallet-balance${recentBet ? ' placed' : ''}">
       <b>${w.balance.toLocaleString('ru-RU')} ₽</b>
       <span>виртуальные · ${wins} выигрыша · ${losses} проигрыш · ${pending} в ожидании</span>
     </div>
+    ${recentBet ? `<div class="wallet-bet-confirm" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Ставка ${recentBet.stake} ₽ принята · ${escapeHtml(recentBet.label || 'рынок выбран')}</span></div>` : ''}
     <div class="wallet-form">
       <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
       <div class="wallet-line-note">Тотал матча · тотал 1-го и 2-го тайма · исходы таймов · обе забьют · индивидуальные тоталы · Кэф* = 1/P/1.08, под ним перевес к среднему (п.п.)</div>
@@ -1996,14 +2374,25 @@ function renderWallet(matches, allMatches) {
       const odds = selected.odds;
       if (!stake || stake < 10 || stake > w.balance) return;
       w.balance -= stake;
+      const betId = Date.now();
+      state.lastPlacedBet = { id: betId, at: Date.now(), stake, label: selected.label };
       w.bets.push({
-        id: Date.now(), matchId,
+        id: betId, matchId,
         market: selected.market, line: selected.line, pick: selected.pick,
         outcome: selected.market === '1x2' ? selected.pick : undefined,
         stake, odds, status: 'pending', payout: 0,
       });
       saveWallet();
       renderReport();
+      setTimeout(() => {
+        if (state.lastPlacedBet && state.lastPlacedBet.id === betId) state.lastPlacedBet = null;
+        const confirmEl = document.querySelector('.wallet-bet-confirm');
+        if (confirmEl) confirmEl.remove();
+        const row = document.querySelector(`.bet-row[data-bet-id="${betId}"]`);
+        if (row) row.classList.remove('bet-row-new');
+        const bal = document.querySelector('.wallet-balance.placed');
+        if (bal) bal.classList.remove('placed');
+      }, 2800);
     });
   }
   const resetBtn = document.getElementById('wallet-reset');
@@ -2100,8 +2489,9 @@ function renderHistory() {
     const statusClass = b.status === 'won' ? 'won' : b.status === 'lost' ? 'lost' : 'pending';
     const payout = b.status === 'won' ? `+${Math.round(b.payout - b.stake)} ₽` : b.status === 'lost' ? `−${b.stake} ₽` : '—';
     const oddsBit = b.odds ? ` · ${b.odds.toFixed(2)}` : '';
+    const isNew = state.lastPlacedBet && state.lastPlacedBet.id === b.id && Date.now() - state.lastPlacedBet.at < 2700;
     return `
-      <div class="bet-row">
+      <div class="bet-row${isNew ? ' bet-row-new' : ''}" data-bet-id="${b.id}">
         <span class="bet-main">${mLabel} · ${escapeHtml(outcomeLabel)}${oddsBit}</span>
         <span class="bet-stake">${b.stake} ₽</span>
         <span class="bet-result ${statusClass}">${statusText} ${payout}</span>
@@ -2128,20 +2518,30 @@ function setView(view) {
     b.classList.toggle('active', active);
     b.setAttribute('aria-selected', active ? 'true' : 'false');
   });
+  const tabsEl = document.querySelector('.tabs');
+  if (tabsEl) tabsEl.style.display = '';
+  const filterbar = document.getElementById('filterbar');
+  if (filterbar) filterbar.hidden = view !== 'matches';
   if (view === 'matches') {
     els.viewMatches.hidden = false;
+    if (els.viewFeatures) els.viewFeatures.hidden = true;
     els.viewReport.hidden = true;
-    document.querySelector('.tabs').style.display = '';
-    if (els.featureTables) els.featureTables.hidden = !els.featureTables.innerHTML.trim();
+    if (els.featureTables) els.featureTables.hidden = true;
     if (els.expressBox) els.expressBox.hidden = !els.expressBox._html;
+  } else if (view === 'features') {
+    els.viewMatches.hidden = true;
+    els.viewReport.hidden = true;
+    if (els.viewFeatures) els.viewFeatures.hidden = false;
+    if (els.expressBox) els.expressBox.hidden = true;
+    renderMatches();
   } else {
     els.viewMatches.hidden = true;
+    if (els.viewFeatures) els.viewFeatures.hidden = true;
     els.viewReport.hidden = false;
-    document.querySelector('.tabs').style.display = '';
     if (els.featureTables) els.featureTables.hidden = true;
     if (els.expressBox) els.expressBox.hidden = true;
+    renderReport();
   }
-  if (view === 'report') renderReport();
 }
 
 function bindViews() {
@@ -2179,6 +2579,7 @@ function renderSummary() {
 /* ---------- Рендер вкладок ---------- */
 
 function renderTabs() {
+  const tabsScroll = els.tabs.scrollLeft;
   els.tabs.innerHTML = '';
   for (const div of CONFIG.divisions) {
     const entry = state.divisions.get(div.key);
@@ -2192,6 +2593,21 @@ function renderTabs() {
       renderMatches();
     });
     els.tabs.appendChild(btn);
+  }
+  els.tabs.scrollLeft = tabsScroll;
+}
+
+function lockPageScroll(fn) {
+  const scrollEl = document.scrollingElement || document.documentElement;
+  const top = scrollEl ? scrollEl.scrollTop : 0;
+  const left = scrollEl ? scrollEl.scrollLeft : 0;
+  try {
+    return fn();
+  } finally {
+    if (scrollEl) {
+      if (scrollEl.scrollTop !== top) scrollEl.scrollTop = top;
+      if (scrollEl.scrollLeft !== left) scrollEl.scrollLeft = left;
+    }
   }
 }
 
@@ -2240,7 +2656,7 @@ function sortMatchesInPlace(matches) {
   return matches;
 }
 
-function renderMatches() {
+function renderMatchesNow() {
   const entry = state.divisions.get(state.activeDivision);
   const matches = entry ? entry.matches : [];
   const filtered = sortedMatches(filteredMatches(matches));
@@ -2254,7 +2670,7 @@ function renderMatches() {
         </svg>
         <p>Нет матчей за выбранный день в этом дивизионе</p>
       </div>`;
-    if (els.featureTables) { els.featureTables.hidden = true; els.featureTables.innerHTML = ''; }
+    setFeatureTablesEmpty('Нет матчей за выбранный день в этом дивизионе.');
     return;
   }
 
@@ -2269,7 +2685,7 @@ function renderMatches() {
     if (m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
     analyses.set(m.id, analyzeMatchForBetting(m, allMatches, baselines));
   }
-  renderFeatureTables(matches, analyses, baselines);
+  renderFeatureTables(matches, analyses, baselines, forms);
 
   if (!filtered.length) {
     els.matches.innerHTML = `
@@ -2405,6 +2821,10 @@ function renderMatches() {
   for (const el of [...els.matches.children]) {
     if (el.classList && el.classList.contains('match') && !keep.has(el)) el.remove();
   }
+}
+
+function renderMatches() {
+  lockPageScroll(renderMatchesNow);
 }
 
 /* Граница голов первого тайма: сколько первых чипов — это 1-й тайм.
@@ -2641,6 +3061,7 @@ async function loadList(silent = false) {
   state.lastUpdate = new Date();
   if (listOk) {
     state.lastSuccessAt = Date.now();
+    if (silent) triggerAutoRefreshAnim();
     scheduleSaveCache();
   }
   renderUpdateLine();
@@ -2788,13 +3209,52 @@ function tickClock() {
 
 /* ---------- Авто-обновление ---------- */
 
+function triggerAutoRefreshAnim() {
+  const now = Date.now();
+  if (now - (state.lastRefreshAnimAt || 0) < 900) return;
+  state.lastRefreshAnimAt = now;
+  const topbar = document.querySelector('.topbar');
+  const line = els.updateLine || document.getElementById('update-line');
+  if (topbar) {
+    topbar.classList.remove('auto-refreshed');
+    void topbar.offsetWidth;
+    topbar.classList.add('auto-refreshed');
+    setTimeout(() => topbar.classList.remove('auto-refreshed'), 1250);
+  }
+  if (line) {
+    line.classList.remove('auto-refreshed');
+    void line.offsetWidth;
+    line.classList.add('auto-refreshed');
+    setTimeout(() => line.classList.remove('auto-refreshed'), 1300);
+  }
+}
+
+function refreshIfStale() {
+  if (document.visibilityState === 'hidden') return;
+  if (state.snapshot && state.snapshot.pages) {
+    const hiddenFor = state.hiddenAt ? Date.now() - state.hiddenAt : 0;
+    const age = Date.now() - (state.pageLoadedAt || Date.now());
+    if (hiddenFor > 5 * 60_000 || age > 30 * 60_000) location.reload();
+    return;
+  }
+  const age = state.lastSuccessAt ? Date.now() - state.lastSuccessAt : Infinity;
+  if (age < 10_000) return;
+  if (state.loading || state.detailsBusy) return;
+  loadAll({ silent: true });
+}
+
 function startAutoRefresh() {
   if (state.timer) clearInterval(state.timer);
   state.pollTick = 0;
   state.timer = setInterval(() => {
+    if (document.visibilityState === 'hidden') return;
     // статический снимок Pages обновляется workflow раз в 30 минут — не дёргаем его
     if (state.snapshot && state.snapshot.pages) return;
     if (state.loading || state.detailsBusy) return;
+    if (state.lastSuccessAt && Date.now() - state.lastSuccessAt > 45_000) {
+      loadAll({ silent: true });
+      return;
+    }
     state.pollTick += 1;
     const every = CONFIG.listPollTicks || 2;
     if (state.pollTick % every === 0) loadAll({ silent: true });
@@ -2881,7 +3341,20 @@ function bindSnapshotPanel() {
   });
 }
 
+function syncStickyTopbar() {
+  const topbar = document.querySelector('.topbar');
+  if (!topbar) return;
+  document.documentElement.style.setProperty('--topbar-h', `${Math.round(topbar.getBoundingClientRect().height)}px`);
+}
+
 function init() {
+  syncStickyTopbar();
+  window.addEventListener('resize', syncStickyTopbar, { passive: true });
+  window.addEventListener('load', syncStickyTopbar);
+  if (typeof ResizeObserver !== 'undefined') {
+    const topbar = document.querySelector('.topbar');
+    if (topbar) new ResizeObserver(syncStickyTopbar).observe(topbar);
+  }
   state.wallet = loadWallet();
   els.datePicker.value = state.date;
   els.datePicker.max = moscowDateInputValue();
@@ -2965,10 +3438,32 @@ function init() {
   bindSnapshotPanel();
   if (els.featureTables) {
     els.featureTables.addEventListener('click', (ev) => {
+      const periodBtn = ev.target && ev.target.closest ? ev.target.closest('[data-feature-period]') : null;
+      if (periodBtn) {
+        const next = periodBtn.dataset.featurePeriod;
+        if (next && next !== state.featurePeriod) {
+          state.featurePeriod = next;
+          renderMatches();
+        }
+        return;
+      }
       const row = ev.target && ev.target.closest ? ev.target.closest('tr[data-match-id]') : null;
-      if (row) scrollToMatchCard(row.dataset.matchId);
+      if (!row) return;
+      const matchId = row.dataset.matchId;
+      if (state.view !== 'matches') setView('matches');
+      scrollToMatchCard(matchId);
     });
   }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      state.hiddenAt = Date.now();
+    } else {
+      refreshIfStale();
+      state.hiddenAt = null;
+    }
+  });
+  window.addEventListener('focus', refreshIfStale);
+  window.addEventListener('pageshow', refreshIfStale);
   startAutoRefresh();
   loadAll();
   loadHistoryData();

@@ -7,7 +7,7 @@
   <meta name="description" content="Antibet — живой дашборд матчей 5×5 BudnesLiga: результаты, голы и статистика по дивизионам A, B, D и E">
   <title>Antibet — BudnesLiga 5×5</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
-  <link rel="stylesheet" href="styles.css?v=20261230-3">
+  <link rel="stylesheet" href="styles.css?v=20261231-2">
 </head>
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
@@ -83,6 +83,7 @@
 
     <div class="view-switch" role="tablist" aria-label="Режим">
       <button class="view-tab active" data-view="matches" role="tab" aria-selected="true">Матчи</button>
+      <button class="view-tab" data-view="features" role="tab" aria-selected="false">Особенности</button>
       <button class="view-tab" data-view="report" role="tab" aria-selected="false">Отчёт и ставки</button>
     </div>
 
@@ -108,7 +109,9 @@
 
     <section id="express-box" class="express-box" hidden aria-label="Экспресс из двух дивизионов"></section>
 
-    <section id="feature-tables" class="feature-tables" hidden aria-label="Подборки матчей по особенностям"></section>
+    <section id="features-view" class="features-view" hidden aria-label="Особенности матчей">
+      <section id="feature-tables" class="feature-tables" aria-label="Подборки матчей по особенностям"></section>
+    </section>
 
     <section id="matches" class="matches" aria-live="polite"></section>
 
@@ -153,6 +156,6 @@
     <span>Данные: <a href="https://bigsports.ru" target="_blank" rel="noopener noreferrer">bigsports.ru</a> — прямая выборка из API дивизионов</span>
   </footer>
 
-  <script src="app.js?v=20261230-3"></script>
+  <script src="app.js?v=20261231-3"></script>
 </body>
 </html>

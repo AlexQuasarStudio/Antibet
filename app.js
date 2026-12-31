@@ -380,7 +380,7 @@ function betEvaluate(bet) {
 /* Оценочные коэффициенты для виртуальной симуляции, не реальные линии букмекера.
    Голы команд и таймов смотрятся по завершённым матчам (кэшированные дни + текущий). */
 
-const ODDS_MARGIN = 1.08; // 8% букмекерской маржи
+const ODDS_MARGIN = 1 / (0.5 * 1.8); // BetBoom: два равновероятных исхода по 1.80
 const BASELINE_BLEND = 0.65; // калибровка модели к фактической частоте рынка (команды тасуются ежедневно)
 
 function blendWithBaseline(prob, baseline) {
@@ -1181,7 +1181,7 @@ function matchForecastHtml(m, analysis, forms, isNext) {
   }).join('');
   const tags = `<div class="match-tags">${tagItems}</div>`;
   const oddsRow = `
-    <div class="forecast-odds-row" title="Кэф* = 1/P/1.08 (маржа 8%), fair = 1/P; пересчитывается при каждом обновлении">
+    <div class="forecast-odds-row" title="Кэф* = 1/P/1.111 (маржа BetBoom: 1.80 на равновероятные исходы), fair = 1/P; пересчитывается при каждом обновлении">
       <span>Кэф*: П1 <b>${oddsFromProb(model.pHome).toFixed(2)}</b> · X <b>${oddsFromProb(model.pDraw).toFixed(2)}</b> · П2 <b>${oddsFromProb(model.pAway).toFixed(2)}</b></span>
       <span>ТБ 4.5 <b>${oddsFromProb(analysis.pOver45).toFixed(2)}</b> · ТБ 5.5 <b>${oddsFromProb(analysis.pOver55).toFixed(2)}</b> · 1Т ≤4 <b>${oddsFromProb(analysis.pUnder45h1).toFixed(2)}</b> · 2Т ТБ 2.5 <b>${oddsFromProb(analysis.pOver25h2).toFixed(2)}</b> · BTTS <b>${oddsFromProb(analysis.pBtts).toFixed(2)}</b></span>
     </div>`;
@@ -1462,7 +1462,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
       <div class="feature-card tone-${panel.tone}">
         <div class="feature-card-head"><h3>${panel.title}</h3><span>${panel.sub}</span></div>
         <table class="feature-table">
-          <thead><tr><th>Матч</th><th title="P — вероятность по модели, в процентах">P, %</th><th title="Кэф* — оценка с маржой 8%; fair = 1/P">Кэф*</th><th title="Перевес = P модели − средняя частота рынка по дивизиону, п.п.">Перевес</th></tr></thead>
+          <thead><tr><th>Матч</th><th title="P — вероятность по модели, в процентах">P, %</th><th title="Кэф* — оценка с маржой BetBoom (1.80 на равновероятные исходы); fair = 1/P">Кэф*</th><th title="Перевес = P модели − средняя частота рынка по дивизиону, п.п.">Перевес</th></tr></thead>
           <tbody>
             ${rows.map((r) => {
               const p = panel.metric(r);
@@ -1489,7 +1489,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     ${featurePeriodNavHtml(period)}
     <div class="feature-tables-head">
       <h2>Подборки по особенностям</h2>
-      <span class="feature-tables-note">P — вероятность модели · Кэф* = 1/P/1.08 (fair = 1/P) · Перевес — P модели минус средняя частота рынка по дивизиону, п.п. · «Неделя» и «Месяц» — фактические подборки с графиками</span>
+      <span class="feature-tables-note">P — вероятность модели · Кэф* = 1/P/1.111 (маржа BetBoom: 1.80 на 50/50, fair = 1/P) · Перевес — P модели минус средняя частота рынка по дивизиону, п.п. · «Неделя» и «Месяц» — фактические подборки с графиками</span>
     </div>
     <div class="feature-legend" aria-label="Цвета подборок">
       <span><i class="legend-dot tone-calm"></i>низовой 1-й тайм</span>
@@ -1912,7 +1912,7 @@ function renderExpress() {
       <span>Кэф* <b>${combOdds.toFixed(2)}</b></span>
       <span>fair <b class="express-fair">${fairComb.toFixed(2)}</b></span>
     </div>
-    <div class="express-note">P — оценка по частоте особенностей (дивизион + локальный день ${escapeHtml(context.localDay || '—')}, ${context.localN} матчей), команды тасуются ежедневно и не учитываются. «Локально» — сдвиг к частоте дивизиона за счёт этого дня, п.п. Оценка с маржой 8%, не реальная линия БК. Ставить только если реальный кэф выше fair ≈ ${fairComb.toFixed(2)}.</div>`;
+    <div class="express-note">P — оценка по частоте особенностей (дивизион + локальный день ${escapeHtml(context.localDay || '—')}, ${context.localN} матчей), команды тасуются ежедневно и не учитываются. «Локально» — сдвиг к частоте дивизиона за счёт этого дня, п.п. Оценка с маржой BetBoom (1.80 на равновероятные исходы), не реальная линия БК. Ставить только если реальный кэф выше fair ≈ ${fairComb.toFixed(2)}.</div>`;
   const bodyMatchesHtml = `<div class="express-head"><h2>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h2><span>Локальный день ${escapeHtml(context.localDay || '—')} · ${escapeHtml(t1.divName)} + ${escapeHtml(t2.divName)}</span></div>${body}`;
   const reportHtml = `<h3>${svgExpress()}Экспресс по особенностям · 2 дивизиона</h3>${body}`;
   if (els.expressBox) {
@@ -2275,7 +2275,7 @@ function renderWallet(matches, allMatches) {
     ${recentBet ? `<div class="wallet-bet-confirm" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Ставка ${recentBet.stake} ₽ принята · ${escapeHtml(recentBet.label || 'рынок выбран')}</span></div>` : ''}
     <div class="wallet-form">
       <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
-      <div class="wallet-line-note">Тотал матча · тотал 1-го и 2-го тайма · исходы таймов · обе забьют · индивидуальные тоталы · Кэф* = 1/P/1.08, под ним перевес к среднему (п.п.)</div>
+      <div class="wallet-line-note">Тотал матча · тотал 1-го и 2-го тайма · исходы таймов · обе забьют · индивидуальные тоталы · Кэф* = 1/P/1.111 (маржа BetBoom: 1.80 на 50/50), под ним перевес к среднему (п.п.)</div>
       <div class="market-list" id="wallet-odds" aria-label="Линия ставок"></div>
       <div class="wallet-stake-row">
         <input type="number" id="wallet-stake" min="10" step="10" value="${stakeValue}" aria-label="Ставка">
@@ -2442,10 +2442,10 @@ function renderSimulation(matches) {
   els.simulationBox.innerHTML = `
     <h3>${svg}Симуляция ставок · тоталы</h3>
     <div class="simulation-body">
-      <div>Завершённых матчей в прогоне: <b>${sim.n}</b> · ставка 100 ₽ · кэфы оценочные (маржа 8%)</div>
+      <div>Завершённых матчей в прогоне: <b>${sim.n}</b> · ставка 100 ₽ · кэфы оценочные (маржа BetBoom: 1.80 на равновероятные исходы)</div>
       ${totalsHtml}
       ${strategiesHtml}
-      <div class="sim-note">Бэктест на завершённых матчах дивизиона; статистика команд берётся без учёта оцениваемого матча. Кэф = 1/P/1.08 — это оценка, не реальная линия БК. Прошлый ROI не гарантирует прибыль: проверяйте размер выборки и реальный кэф.</div>
+      <div class="sim-note">Бэктест на завершённых матчах дивизиона; статистика команд берётся без учёта оцениваемого матча. Кэф = 1/P/1.111 — это оценка с маржой BetBoom (1.80 на равновероятные исходы), не реальная линия БК. Прошлый ROI не гарантирует прибыль: проверяйте размер выборки и реальный кэф.</div>
     </div>
   `;
 }

@@ -3568,6 +3568,17 @@ function init() {
   loadAll();
   loadHistoryData();
   window.addEventListener('beforeunload', flushCacheSave);
+  const syncTopbarOffset = () => {
+    const topbar = document.querySelector('.topbar');
+    if (!topbar) return;
+    document.documentElement.style.setProperty('--topbar-sticky-offset', `${topbar.offsetHeight + 8}px`);
+  };
+  syncTopbarOffset();
+  window.addEventListener('resize', syncTopbarOffset);
+  if (typeof ResizeObserver !== 'undefined') {
+    const topbar = document.querySelector('.topbar');
+    if (topbar) new ResizeObserver(syncTopbarOffset).observe(topbar);
+  }
 }
 
 init();

@@ -1,0 +1,207 @@
+'use strict';
+
+/* ============================================================
+   Antibet — экспорт всех данных для анализа LLM (GPT-6.3 Astra).
+   Собирает запечённые истории футбола и хоккея + локальные
+   добранные матчи + сводки + заготовку под модель линии BetBoom.
+   ============================================================ */
+
+(function initExport() {
+  const FOOTBALL_HISTORY = 'data/history.json';
+  const HOCKEY_HISTORY = 'data/hockey-history.json';
+  const FOOTBALL_EXTRA_KEY = 'antibet_football_extra_v1';
+  const HOCKEY_EXTRA_KEY = 'antibet_hockey_extra_v2';
+  const btn = document.getElementById('export-btn');
+  const toast = document.getElementById('export-toast');
+  if (!btn) return;
+
+  function readExtra(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch { return []; }
+  }
+
+  function mergeMatches(base, extra) {
+    const map = new Map();
+    for (const m of (Array.isArray(base) ? base : [])) {
+      if (m && m.id != null) map.set(m.id, m);
+    }
+    let extraCount = 0;
+    for (const m of extra) {
+      if (!m || m.id == null || map.has(m.id)) continue;
+      map.set(m.id, m);
+      extraCount += 1;
+    }
+    return { matches: [...map.values()], extraCount };
+  }
+
+  function pct(v) { return Math.round(v * 1000) / 10; }
+
+  function summarize(matches, sport) {
+    const list = matches.filter((m) => m && m.homeScore != null && m.awayScore != null);
+    const n = list.length;
+    const days = [...new Set(list.map((m) => m.day).filter(Boolean))].sort();
+    const lines = [4.5, 5.5, 6.5, 7.5, 8.5, 9.5, 10.5];
+    const over = Object.fromEntries(lines.map((l) => [String(l), 0]));
+    const sum = { goals: 0, homeWins: 0, draws: 0, awayWins: 0, btts: 0, homeGoals: 0, awayGoals: 0 };
+    const byDivision = {};
+    for (const m of list) {
+      const d = byDivision[m.division || 'unknown'] || (byDivision[m.division || 'unknown'] = { n: 0, goals: 0, over: Object.fromEntries(lines.map((l) => [String(l), 0])), homeWins: 0, draws: 0, awayWins: 0, btts: 0 });
+      const total = m.homeScore + m.awayScore;
+      sum.goals += total; sum.homeGoals += m.homeScore; sum.awayGoals += m.awayScore;
+      d.n++; d.goals += total;
+      const homeWin = m.homeScore > m.awayScore, draw = m.homeScore === m.awayScore, awayWin = m.awayScore > m.homeScore;
+      if (homeWin) { sum.homeWins++; d.homeWins++; } else if (draw) { sum.draws++; d.draws++; } else { sum.awayWins++; d.awayWins++; }
+      if (m.homeScore > 0 && m.awayScore > 0) { sum.btts++; d.btts++; }
+      for (const l of lines) if (total > l) { over[String(l)]++; d.over[String(l)]++; }
+    }
+    const rate = (x) => n ? pct(x / n) : 0;
+    const divOut = Object.fromEntries(Object.entries(byDivision).map(([k, d]) => [k, {
+      matches: d.n,
+      avg_total: d.n ? Math.round((d.goals / d.n) * 100) / 100 : 0,
+      outcomes_pct: { home: rate(d.homeWins), draw: rate(d.draws), away: rate(d.awayWins) },
+      btts_pct: pct(d.n ? d.btts / d.n : 0),
+      over_pct: Object.fromEntries(lines.map((l) => [String(l), pct(d.n ? d.over[String(l)] / d.n : 0)])),
+    }]));
+    return {
+      sport,
+      matches: n,
+      days: days.length,
+      date_range: days.length ? [days[0], days[days.length - 1]] : null,
+      avg_total: n ? Math.round((sum.goals / n) * 100) / 100 : 0,
+      avg_home_goals: n ? Math.round((sum.homeGoals / n) * 100) / 100 : 0,
+      avg_away_goals: n ? Math.round((sum.awayGoals / n) * 100) / 100 : 0,
+      outcomes_pct: { home: rate(sum.homeWins), draw: rate(sum.draws), away: rate(sum.awayWins), no_draw: rate(sum.homeWins + sum.awayWins) },
+      btts_pct: rate(sum.btts),
+      over_pct: Object.fromEntries(lines.map((l) => [String(l), rate(over[String(l)])])),
+      under_pct: Object.fromEntries(lines.map((l) => [String(l), n ? pct(1 - over[String(l)] / n) : 0])),
+      by_division: divOut,
+    };
+  }
+
+  function describeMatch(m) {
+    const out = {
+      id: m.id, division: m.division, day: m.day, home: m.home, away: m.away,
+      home_score: m.homeScore, away_score: m.awayScore,
+      period_score: m.periodScore || null,
+      time: m.timeText || null, status: m.status || 'finished',
+    };
+    if (Array.isArray(m.goals) && m.goals.length) {
+      out.goals = m.goals.map((g) => ({
+        minute: g.minutes || null, team: g.team || null, is_home: g.isHome === true || g.isHome === false ? g.isHome : null,
+        score: g.score || null,
+      }));
+    }
+    if (Array.isArray(m.events) && m.events.length) {
+      out.events = m.events.map((e) => ({
+        id: e.id ?? null, event_id: e.event_id ?? null, name: e.e_name || null,
+        is_home: e.is_home === true, time: e.timeevent || null,
+        params: e.params && typeof e.params === 'object' ? e.params : null,
+      }));
+    }
+    return out;
+  }
+
+  async function buildExport() {
+    const [fbRaw, hkRaw] = await Promise.all([
+      fetch(FOOTBALL_HISTORY, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch(HOCKEY_HISTORY, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+    ]);
+    const fbBase = Array.isArray(fbRaw) ? fbRaw : (fbRaw && Array.isArray(fbRaw.matches) ? fbRaw.matches : []);
+    const hkBase = Array.isArray(hkRaw) ? hkRaw : (hkRaw && Array.isArray(hkRaw.matches) ? hkRaw.matches : []);
+    const fb = mergeMatches(fbBase, readExtra(FOOTBALL_EXTRA_KEY));
+    const hk = mergeMatches(hkBase, readExtra(HOCKEY_EXTRA_KEY));
+    const generatedAt = new Date().toISOString();
+    return {
+      schema: 'antibet-llm-export/v1',
+      generated_at: generatedAt,
+      target_model: 'GPT-6.3 Astra',
+      purpose: 'Полный экспорт матчей, счетов, периодов, голов/событий и сводок Antibet для анализа и построения моделей ставок.',
+      source: { site: 'https://alexquasarstudio.github.io/Antibet/', data_source: 'bigsports.ru', note: 'Виртуальные лиги 5×5 BudnesLiga и RHL. Данные — история завершённых матчей.' },
+      data_schema: {
+        matches: 'id, division, day (YYYY-MM-DD), home, away, home_score, away_score, period_score, time, status, goals[], events[] (если загружены)',
+        football_divisions: { a: '5×5 Дивизион A', b: '5×5 Дивизион B', d: '5×5 Дивизион D', e: '5×5 Дивизион E' },
+        hockey_divisions: { rhl_c1: 'RHL Центр 1', rhl_c2: 'RHL Центр 2', rhl_c3: 'RHL Центр 3', rhl_w1: 'RHL Запад 1', rhl_w2: 'RHL Запад 2', rhl_e1: 'RHL Восток 1', rhl_e2: 'RHL Восток 2' },
+      },
+      coverage: {
+        football: { baked_matches: fbBase.length, extra_client_matches: fb.extraCount, total_matches: fb.matches.length, note: 'Доступный сезон 2026: 01.07–31.12.2026; январь–июнь матчей в источнике нет.' },
+        hockey: { baked_matches: hkBase.length, extra_client_matches: hk.extraCount, total_matches: hk.matches.length, note: 'История RHL за 2026 год.' },
+      },
+      betboom_odds_model: {
+        status: 'pending_screenshots',
+        updated_at: null,
+        description: 'Заготовка под математическую модель линии BetBoom. После получения скриншотов сюда будут добавлены извлечённые коэффициенты, маржа, формулы и калибровки.',
+        current_in_app_assumptions: {
+          fair_odds: '1 / probability',
+          margin_factor: 1 / (0.5 * 1.8),
+          current_model_odds: '1 / probability / 1.1111111111111112',
+          note: 'В приложении сейчас используется оценка с маржой BetBoom 1.80 на два равновероятных исхода. Это не реальная линия БК.',
+        },
+        pending_inputs: ['скриншоты линии BetBoom', 'рынки и коэффициенты', 'маржа и правила округления', 'формулы пересчёта вероятностей', 'калибровка по историческим частотам'],
+        extracted_lines: [],
+        derived_formulas: null,
+        calibration: null,
+      },
+      astra_brief: [
+        'Проанализируй математическую модель линии BetBoom по скриншотам, когда блок betboom_odds_model будет заполнен.',
+        'Сравни реальные коэффициенты BetBoom с историческими частотами исходов и тоталов из data.football/hockey.',
+        'Найди перекосы между линией БК и историческими вероятностями, оцени устойчивость по дивизионам и периодам.',
+        'Предложи формулы и фильтры для стратегий; учитывай маржу и риск, не выдавай историческую частоту за гарантию.',
+      ],
+      summaries: {
+        football: summarize(fb.matches, 'football'),
+        hockey: summarize(hk.matches, 'hockey'),
+      },
+      data: {
+        football: {
+          divisions: ['a', 'b', 'd', 'e'],
+          matches: fb.matches.map(describeMatch),
+        },
+        hockey: {
+          divisions: ['rhl_c1', 'rhl_c2', 'rhl_c3', 'rhl_w1', 'rhl_w2', 'rhl_e1', 'rhl_e2'],
+          matches: hk.matches.map(describeMatch),
+        },
+      },
+    };
+  }
+
+  function showToast(text, isError) {
+    if (!toast) return;
+    toast.textContent = text;
+    toast.classList.toggle('error', !!isError);
+    toast.hidden = false;
+    clearTimeout(showToast._timer);
+    showToast._timer = setTimeout(() => { toast.hidden = true; }, 6000);
+  }
+
+  async function runExport() {
+    if (btn.disabled) return;
+    btn.disabled = true;
+    showToast('Собираю экспорт для GPT-6.3 Astra…', false);
+    try {
+      const data = await buildExport();
+      const json = JSON.stringify(data);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      const p = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+      a.href = url;
+      a.download = `antibet-astra-export-${p}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      const mb = (blob.size / (1024 * 1024)).toFixed(1);
+      showToast(`Экспорт готов: футбол ${data.coverage.football.total_matches} + хоккей ${data.coverage.hockey.total_matches} матчей, ${mb} МБ`, false);
+    } catch (err) {
+      showToast(`Не удалось собрать экспорт: ${err.message || err}`, true);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  btn.addEventListener('click', runExport);
+  window.antibetBuildExport = buildExport;
+})();

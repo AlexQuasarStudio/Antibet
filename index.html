@@ -7,7 +7,7 @@
   <meta name="description" content="Antibet — живой дашборд футбола 5×5 BudnesLiga и хоккея RHL">
   <title>Antibet — BudnesLiga 5×5</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
-  <link rel="stylesheet" href="styles.css?v=20261231-5">
+  <link rel="stylesheet" href="styles.css?v=20261231-6">
 </head>
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
@@ -40,6 +40,10 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 9h18M8 3v4M16 3v4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         <input type="date" id="date-picker" aria-label="Дата">
       </div>
+      <button id="export-btn" class="snapshot-btn export-btn" title="Экспорт данных для GPT-6.3 Astra" aria-label="Экспорт данных для анализа">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 20h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>Экспорт</span>
+      </button>
       <button id="snapshot-btn" class="snapshot-btn" title="Снимок прошлых дней" aria-label="Снимок прошлых дней" aria-expanded="false" aria-controls="snapshot-panel">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h9l5 5v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 13h6M9 17h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
         <span>Снимок</span>
@@ -234,11 +238,14 @@
     </section>
   </main>
 
+  <div id="export-toast" class="export-toast" role="status" aria-live="polite" hidden></div>
+
   <footer class="footer">
     <span>Данные: <a href="https://bigsports.ru" target="_blank" rel="noopener noreferrer">bigsports.ru</a> — прямая выборка из API дивизионов</span>
   </footer>
 
-  <script src="app.js?v=20261231-7"></script>
-  <script src="hockey.js?v=20261231-3"></script>
+  <script src="app.js?v=20261231-8"></script>
+  <script src="hockey.js?v=20261231-4"></script>
+  <script src="export.js?v=20261231-1"></script>
 </body>
 </html>

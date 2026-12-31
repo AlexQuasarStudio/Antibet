@@ -1880,6 +1880,7 @@ function pickFeatureExpressLeg(divRates, localRates, avoidPanel) {
         panelKey: def.panel,
         mk: { key: def.market, line: def.line, title: def.title },
         pk: { key: def.pick, label: def.label, prob: p, odds, fair: fairOddsFromProb(p) },
+        baseProb: base,
         score,
         edgePp,
         feature: true,
@@ -1890,6 +1891,7 @@ function pickFeatureExpressLeg(divRates, localRates, avoidPanel) {
 }
 
 function renderExpress() {
+  state.expressSignal = null;
   const boxes = [els.expressBox, els.expressBoxReport].filter(Boolean);
   if (!boxes.length) return;
   const upcoming = collectUpcomingExpressCandidates();
@@ -1926,6 +1928,16 @@ function renderExpress() {
   const combP = p1 * p2;
   const combOdds = o1 * o2;
   const fairComb = 1 / combP;
+  const baseComb = (t1.leg.baseProb != null ? t1.leg.baseProb : p1) * (t2.leg.baseProb != null ? t2.leg.baseProb : p2);
+  state.expressSignal = {
+    combP, combOdds, fairComb,
+    edgePp: (combP - baseComb) * 100,
+    ev: baseComb > 0 ? (combP / baseComb - 1) * 100 : 0,
+    legs: chosen.map((x) => ({
+      divName: x.divName, matchId: x.m.id, time: x.m.timeText || '—', home: x.m.home, away: x.m.away,
+      marketTitle: x.leg.mk.title, pickLabel: x.leg.pk.label, prob: x.leg.pk.prob, odds: x.leg.pk.odds, fair: x.leg.pk.fair,
+    })),
+  };
   const edgeText = (v) => (v == null ? '—' : `${v >= 0 ? '+' : ''}${v.toFixed(1)}`);
   const legHtml = (x, p, o) => `
     <div class="express-leg">
@@ -2974,8 +2986,36 @@ function renderMatches() {
   lockPageScroll(renderMatchesNow);
 }
 
+function renderExpressSignalHtml() {
+  const x = state.expressSignal;
+  if (!x) return '';
+  const legs = x.legs.map((l) => `
+    <div class="signal-leg">
+      <span class="signal-leg-head">${escapeHtml(l.divName)} · ${escapeHtml(l.time)}</span>
+      <b>${escapeHtml(l.home)} — ${escapeHtml(l.away)}</b>
+      <span>${escapeHtml(l.marketTitle)} · ${escapeHtml(l.pickLabel)} · P ${Math.round(l.prob * 100)}%</span>
+    </div>`).join('');
+  return `<article class="feature-card signal-card express-signal-card tone-hot">
+    <div class="signal-head">
+      <span class="match-time-label">Экспресс</span>
+      <span class="match-status live">Signal</span>
+      <span class="signal-label">${escapeHtml(`2 ноги · ${Math.round(x.combP * 100)}%`)}</span>
+    </div>
+    <div class="signal-legs">${legs}</div>
+    <div class="signal-metrics">
+      <span>P <b>${(x.combP * 100).toFixed(1)}%</b></span>
+      <span>Fair <b>${x.fairComb.toFixed(2)}</b></span>
+      <span>Кэф* <b>${x.combOdds.toFixed(2)}</b></span>
+      <span>Перевес <b class="${x.edgePp >= 0 ? 'plus' : 'minus'}">${x.edgePp >= 0 ? '+' : ''}${x.edgePp.toFixed(1)} п.п.</b></span>
+      <span>EV <b class="${x.ev >= 0 ? 'plus' : 'minus'}">${x.ev >= 0 ? '+' : ''}${x.ev.toFixed(1)}%</b></span>
+    </div>
+  </article>`;
+}
+
 function renderSignals() {
   if (!els.signalsList) return;
+  renderExpress();
+  const expressHtml = renderExpressSignalHtml();
   const div = CONFIG.divisions.find((d) => d.key === state.activeDivision);
   const matches = computeDivisionMatches();
   const allMatches = computeCachedDivisionMatches();
@@ -2991,14 +3031,15 @@ function renderSignals() {
   }
   signals.sort((x, y) => (y.t.edge.ev - x.t.edge.ev) || (y.t.edge.pp - x.t.edge.pp));
   const summary = els.signalsSummary;
-  if (summary) summary.textContent = signals.length
-    ? `${signals.filter((s) => s.live).length ? 'LIVE · ' : ''}${signals.length} сигналов · активный дивизион ${div ? div.name : '—'} · перевес к исторической частоте, не реальная линия BetBoom`
+  const totalSignals = signals.length + (expressHtml ? 1 : 0);
+  if (summary) summary.textContent = totalSignals
+    ? `${expressHtml ? 'Экспресс · ' : ''}${signals.filter((s) => s.live).length ? 'LIVE · ' : ''}${signals.length} сигналов · активный дивизион ${div ? div.name : '—'} · перевес к исторической частоте, не реальная линия BetBoom`
     : `Модельных сигналов с положительным перевесом пока нет · ${div ? div.name : '—'}`;
-  if (!signals.length) {
+  if (!totalSignals) {
     els.signalsList.innerHTML = `<div class="empty-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 18V9m5 9V5m5 13v-7m5 7V8" stroke-linecap="round"/></svg><p>Нет активных сигналов. Проверьте ближайшие матчи или обновите данные.</p></div>`;
     return;
   }
-  els.signalsList.innerHTML = signals.slice(0, 60).map(({ m, t, live }) => `
+  els.signalsList.innerHTML = expressHtml + signals.slice(0, 60).map(({ m, t, live }) => `
     <article class="feature-card signal-card tone-${t.tone}" data-match-id="${escapeAttr(m.id)}">
       <div class="signal-head">
         <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>

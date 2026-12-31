@@ -1520,8 +1520,8 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 /* Периоды и графики на вкладке «Особенности» */
 .feature-sticky {
   position: sticky;
-  top: var(--topbar-sticky-offset, 76px);
-  z-index: 12;
+  top: calc(var(--topbar-sticky-offset, 76px) + var(--tabs-h, 54px));
+  z-index: 9;
   display: flex;
   align-items: center;
   padding: 6px 0 10px;
@@ -1828,6 +1828,7 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 
 /* ---------- Мобильная вёрстка ---------- */
 @media (max-width: 720px) {
+  :root { --tabs-h: 48px; }
   .topbar-inner { padding: 10px 12px; gap: 8px; }
   .brand { flex: 1 1 auto; min-width: 0; gap: 8px; }
   .brand-mark { width: 34px; height: 34px; }

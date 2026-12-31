@@ -1930,3 +1930,7 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 .signal-leg { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, 0.025); font-size: 0.7rem; color: var(--text-dim); }
 .signal-leg b { color: var(--text); font-size: 0.78rem; }
 .signal-leg-head { font-size: 0.62rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--accent); font-weight: 700; }
+
+/* ---------- Подсветка 1Т ТМ 3.5 ---------- */
+.match.tm35-first-half { border-color: rgba(251, 191, 36, 0.62); box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.18), 0 8px 24px rgba(251, 191, 36, 0.06); }
+.tm35-badge { display: inline-flex; align-items: center; gap: 4px; font-size: 0.64rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: #fde68a; background: rgba(251, 191, 36, 0.14); border: 1px solid rgba(251, 191, 36, 0.4); padding: 3px 8px; border-radius: 999px; white-space: nowrap; }

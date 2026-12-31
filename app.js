@@ -386,6 +386,7 @@ function betEvaluate(bet) {
    Голы команд и таймов смотрятся по завершённым матчам (кэшированные дни + текущий). */
 
 const ODDS_MARGIN = 1 / (0.5 * 1.8); // BetBoom: два равновероятных исхода по 1.80
+const H1_TM35_HIGHLIGHT = 0.70; // порог подсветки 1Т ТМ 3.5 (база ~68%)
 const BASELINE_BLEND = 0.65; // калибровка модели к фактической частоте рынка (команды тасуются ежедневно)
 
 function blendWithBaseline(prob, baseline) {
@@ -1131,7 +1132,7 @@ function analyzeMatchForBetting(m, allMatches, baselines) {
   }
   const candidates = [
     { key: 'h1u45', label: '1Т ≤ 4', prob: pUnder45h1, strong: pUnder45h1 >= 0.93, tone: 'calm', market: 'total_h1', line: 4.5, pick: 'under' },
-    { key: 'h1u35', label: '1Т ≤ 3', prob: pUnder35h1, strong: pUnder35h1 >= 0.82, tone: 'calm', market: 'total_h1', line: 3.5, pick: 'under' },
+    { key: 'h1u35', label: '1Т ТМ 3.5', prob: pUnder35h1, strong: pUnder35h1 >= H1_TM35_HIGHLIGHT, tone: 'calm', market: 'total_h1', line: 3.5, pick: 'under' },
     { key: 'o45', label: 'ТБ 4.5', prob: pOver45, strong: pOver45 >= 0.78, tone: 'hot', market: 'total_match', line: 4.5, pick: 'over' },
     { key: 'o55', label: 'ТБ 5.5', prob: pOver55, strong: pOver55 >= 0.58, tone: 'hot', market: 'total_match', line: 5.5, pick: 'over' },
     { key: 'btts', label: 'Обе забьют', prob: pBtts, strong: pBtts >= 0.95, tone: 'accent', market: 'btts', pick: 'yes' },
@@ -1232,7 +1233,7 @@ function featurePeriodNavHtml(period) {
 
 function featurePanelDefs() {
   return [
-    { key: 'h1u35', tone: 'calm', title: '1-й тайм ≤ 3 голов', pass: (r) => r.h1 != null && r.h1 <= 3, eligible: (r) => r.h1 != null, fact: (r) => `1Т: ${r.h1}`, desc: 'в первом тайме 3 гола или меньше' },
+    { key: 'h1u35', tone: 'calm', title: '1-й тайм ТМ 3.5 (≤ 3 голов)', pass: (r) => r.h1 != null && r.h1 <= 3, eligible: (r) => r.h1 != null, fact: (r) => `1Т: ${r.h1}`, desc: 'в первом тайме 3 гола или меньше' },
     { key: 'h1u45', tone: 'calm', title: '1-й тайм ≤ 4 голов', pass: (r) => r.h1 != null && r.h1 <= 4, eligible: (r) => r.h1 != null, fact: (r) => `1Т: ${r.h1}`, desc: 'в первом тайме 4 гола или меньше' },
     { key: 'firstWin', tone: 'first', title: 'Победа первого забившего', pass: (r) => r.firstWin === true, eligible: (r) => r.firstTeam != null, fact: (r) => `Первый гол: ${r.firstTeam || '—'}`, desc: 'команда, открывшая счёт, выигрывает матч' },
     { key: 'leaderWin', tone: 'accent', title: 'Лидерство после первого тайма', pass: (r) => r.leaderWin === true, eligible: (r) => r.leaderTeam != null, fact: (r) => r.leaderTeam ? `Лидер: ${r.leaderTeam}` : 'После 1Т ничья', desc: 'команда, ведущая после 1-го тайма, выигрывает матч' },
@@ -2886,12 +2887,14 @@ function renderMatchesNow() {
       firstGoalWin = !!(g && winnerTeam && g.team === winnerTeam);
     }
 
+    const tm35Hit = !!(isUpcoming && analysis && analysis.pUnder35h1 >= H1_TM35_HIGHLIGHT);
     const cardClass = 'match'
       + (m.status === 'live' ? ' live' : '')
       + (m.loaded ? '' : ' is-loading')
       + (homeWin ? ' home-win' : awayWin ? ' away-win' : '')
       + (firstGoalWin ? ' first-goal-winner' : '')
       + (isGood ? ' good-match' : '')
+      + (tm35Hit ? ' tm35-first-half' : '')
       + (isNext ? ' next-match' : '');
 
     // --- статусный бейдж ---
@@ -2912,11 +2915,15 @@ function renderMatchesNow() {
     const periodLine = m.periodScore
       ? `<span class="match-period">Таймы · ${escapeHtml(m.periodScore)}</span>`
       : '';
+    const tm35Badge = tm35Hit
+      ? `<span class="tm35-badge" title="Модель: вероятность 1Т ТМ 3.5 — ${Math.round(analysis.pUnder35h1 * 100)}% (порог 70%)">ТМ 3.5 в 1Т · ${Math.round(analysis.pUnder35h1 * 100)}%</span>`
+      : '';
 
     const head = `
       <div class="match-head">
         <span class="match-time-label">${escapeHtml((state.matchPeriod !== 'day' && m.day ? `${m.day.slice(8, 10)}.${m.day.slice(5, 7)} · ` : '') + (m.timeText || '—'))}</span>
         ${statusBadge}
+        ${tm35Badge}
         ${nextBadge}
         ${firstGoalBadge}
         ${periodLine}

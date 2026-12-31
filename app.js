@@ -2887,7 +2887,11 @@ function renderMatchesNow() {
       firstGoalWin = !!(g && winnerTeam && g.team === winnerTeam);
     }
 
-    const tm35Hit = !!(isUpcoming && analysis && analysis.pUnder35h1 >= H1_TM35_HIGHLIGHT);
+    const firstHalfSplits = periodSplits(m);
+    const firstHalfGoals = firstHalfSplits.length ? firstHalfSplits[0][0] + firstHalfSplits[0][1] : null;
+    const tm35Actual = m.status === 'finished' && firstHalfGoals != null && firstHalfGoals <= 3;
+    const tm35Predicted = !!(isUpcoming && analysis && analysis.pUnder35h1 >= H1_TM35_HIGHLIGHT);
+    const tm35Hit = tm35Actual || tm35Predicted;
     const cardClass = 'match'
       + (m.status === 'live' ? ' live' : '')
       + (m.loaded ? '' : ' is-loading')
@@ -2915,9 +2919,14 @@ function renderMatchesNow() {
     const periodLine = m.periodScore
       ? `<span class="match-period">Таймы · ${escapeHtml(m.periodScore)}</span>`
       : '';
-    const tm35Badge = tm35Hit
-      ? `<span class="tm35-badge" title="Модель: вероятность 1Т ТМ 3.5 — ${Math.round(analysis.pUnder35h1 * 100)}% (порог 70%)">ТМ 3.5 в 1Т · ${Math.round(analysis.pUnder35h1 * 100)}%</span>`
-      : '';
+    const tm35Badge = tm35Actual
+      ? (() => {
+          const goalsLabel = `${firstHalfGoals} ${plural(firstHalfGoals, 'гол', 'гола', 'голов')}`;
+          return `<span class="tm35-badge" title="Факт: в первом тайме ${goalsLabel} — ТМ 3.5 прошёл">ТМ 3.5 в 1Т · ${goalsLabel}</span>`;
+        })()
+      : tm35Predicted
+        ? `<span class="tm35-badge" title="Модель: вероятность 1Т ТМ 3.5 — ${Math.round(analysis.pUnder35h1 * 100)}% (порог 70%)">ТМ 3.5 в 1Т · ${Math.round(analysis.pUnder35h1 * 100)}%</span>`
+        : '';
 
     const head = `
       <div class="match-head">

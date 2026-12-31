@@ -4,10 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark">
-  <meta name="description" content="Antibet — живой дашборд матчей 5×5 BudnesLiga: результаты, голы и статистика по дивизионам A, B, D и E">
+  <meta name="description" content="Antibet — живой дашборд футбола 5×5 BudnesLiga и хоккея RHL">
   <title>Antibet — BudnesLiga 5×5</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
-  <link rel="stylesheet" href="styles.css?v=20261231-2">
+  <link rel="stylesheet" href="styles.css?v=20261231-3">
 </head>
 <body>
   <div class="bg-glow" aria-hidden="true"></div>
@@ -22,9 +22,14 @@
       </svg>
       <div class="brand-text">
         <h1>Antibet</h1>
-        <span class="brand-sub">5×5 BudnesLiga · A · B · D · E</span>
+        <span class="brand-sub" id="brand-sub">5×5 BudnesLiga · A · B · D · E</span>
       </div>
     </div>
+
+    <nav class="sport-switch" id="sport-switch" role="tablist" aria-label="Вид спорта">
+      <button class="sport-tab active" type="button" data-sport="football" role="tab" aria-selected="true">Футбол 5×5</button>
+      <button class="sport-tab" type="button" data-sport="hockey" role="tab" aria-selected="false">Хоккей RHL</button>
+    </nav>
 
     <div class="topbar-right">
       <div class="clock-wrap" title="Время в Москве">
@@ -53,7 +58,7 @@
     <span id="snapshot-feedback" class="snapshot-feedback" role="status" aria-live="polite"></span>
   </div>
 
-  <main class="wrap">
+  <main class="wrap" id="football-view">
     <section class="summary" aria-label="Сводка">
       <div class="summary-item">
         <span class="summary-value" id="sum-total">—</span>
@@ -152,10 +157,83 @@
     </section>
   </main>
 
+  <main class="wrap" id="hockey-view" hidden>
+    <p class="hockey-intro" id="hk-intro">Загружаю запечённую историю RHL…</p>
+
+    <section class="summary" aria-label="Сводка по хоккею">
+      <div class="summary-item"><span class="summary-value" id="hk-sum-total">—</span><span class="summary-label">матчей</span></div>
+      <div class="summary-item"><span class="summary-value" id="hk-sum-finished">—</span><span class="summary-label">завершено</span></div>
+      <div class="summary-item"><span class="summary-value" id="hk-sum-live">—</span><span class="summary-label">в лайве</span></div>
+      <div class="summary-item"><span class="summary-value" id="hk-sum-goals">—</span><span class="summary-label">голов</span></div>
+    </section>
+
+    <div class="update-line" id="hk-update-line" role="status" aria-live="polite">
+      <span class="update-dot" aria-hidden="true"></span>
+      <span id="hk-update-text">История RHL: —</span>
+    </div>
+
+    <div class="hockey-toolbar">
+      <label class="snapshot-panel-label" for="hk-date-picker">Дата</label>
+      <input type="date" id="hk-date-picker" class="snapshot-date-input" aria-label="Дата хоккейных матчей">
+      <button id="hk-refresh-btn" class="btn primary" type="button">Обновить</button>
+      <span id="hk-load-note" class="snapshot-feedback" role="status"></span>
+    </div>
+
+    <div class="view-switch" role="tablist" aria-label="Раздел хоккея">
+      <button class="hk-view-tab active" data-hk-view="matches" type="button" role="tab" aria-selected="true">Матчи</button>
+      <button class="hk-view-tab" data-hk-view="features" type="button" role="tab" aria-selected="false">Особенности</button>
+      <button class="hk-view-tab" data-hk-view="report" type="button" role="tab" aria-selected="false">Отчёт</button>
+    </div>
+
+    <nav class="tabs" aria-label="Дивизионы RHL" id="hk-tabs"></nav>
+    <div id="hk-status-line" class="status-line" aria-live="polite"></div>
+
+    <div class="filterbar" id="hk-filterbar">
+      <div class="filter-chips" id="hk-status-filters" role="tablist" aria-label="Статус">
+        <button class="filter-chip active" data-hk-status="all" type="button">Все</button>
+        <button class="filter-chip" data-hk-status="finished" type="button">Завершённые</button>
+        <button class="filter-chip" data-hk-status="live" type="button">В лайве</button>
+        <button class="filter-chip" data-hk-status="scheduled" type="button">Предстоящие</button>
+      </div>
+      <select id="hk-team-filter" class="filter-select" aria-label="Команда"><option value="all">Все команды</option></select>
+      <button id="hk-sort-toggle" class="filter-sort" type="button">Сначала свежие</button>
+    </div>
+
+    <section id="hk-matches" class="matches" aria-live="polite"></section>
+    <section id="hk-features-view" class="features-view" hidden>
+      <section id="hk-feature-tables" class="feature-tables"></section>
+    </section>
+    <section id="hk-report-view" class="report" hidden>
+      <div class="report-head">
+        <div>
+          <h2 class="report-title" id="hk-report-title">Отчёт RHL</h2>
+          <div class="report-progress"><span class="mini-dot"></span><span id="hk-report-progress-text">Загружаю…</span></div>
+        </div>
+        <div class="report-totals" id="hk-report-totals"></div>
+      </div>
+      <div class="report-grid">
+        <div id="hk-report-teams" class="teams-list"></div>
+        <aside class="report-side">
+          <div class="side-box" id="hk-recommendation-box"></div>
+          <div class="side-box" id="hk-feature-summary"></div>
+          <div class="side-box" id="hk-history-box"></div>
+        </aside>
+      </div>
+      <div class="standings-wrap">
+        <h3 class="standings-title">Таблица RHL</h3>
+        <table class="standings">
+          <thead><tr><th>#</th><th>Команда</th><th>И</th><th>В</th><th>Н</th><th>П</th><th>Ш</th><th>ПР</th><th>Р</th><th>О</th></tr></thead>
+          <tbody id="hk-standings-body"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
   <footer class="footer">
     <span>Данные: <a href="https://bigsports.ru" target="_blank" rel="noopener noreferrer">bigsports.ru</a> — прямая выборка из API дивизионов</span>
   </footer>
 
   <script src="app.js?v=20261231-4"></script>
+  <script src="hockey.js?v=20261231-1"></script>
 </body>
 </html>

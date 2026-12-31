@@ -23,6 +23,13 @@ const DIVISIONS = {
   b: { id: 753, name: 'Дивизион B' },
   d: { id: 6997, name: 'Дивизион D' },
   e: { id: 6998, name: 'Дивизион E' },
+  rhl_c1: { id: 106934, name: 'RHL Центр 1' },
+  rhl_c2: { id: 106935, name: 'RHL Центр 2' },
+  rhl_c3: { id: 106936, name: 'RHL Центр 3' },
+  rhl_w1: { id: 106925, name: 'RHL Запад 1' },
+  rhl_w2: { id: 106932, name: 'RHL Запад 2' },
+  rhl_e1: { id: 106926, name: 'RHL Восток 1' },
+  rhl_e2: { id: 106933, name: 'RHL Восток 2' },
 };
 
 const API_KEY = 'NXbK9dDSoGlGx2TiNFh6po9evLh2iWk9';
@@ -334,7 +341,13 @@ async function route(req, res) {
     if (endpoint === 'divisions') {
       const date = url.searchParams.get('date') || moscowDateString();
       const key = url.searchParams.get('division');
-      const keys = key && DIVISIONS[key] ? [key] : Object.keys(DIVISIONS);
+      const sport = url.searchParams.get('sport');
+      const sportKeys = sport === 'hockey'
+        ? Object.keys(DIVISIONS).filter((k) => k.startsWith('rhl_'))
+        : sport === 'football'
+          ? Object.keys(DIVISIONS).filter((k) => !k.startsWith('rhl_'))
+          : null;
+      const keys = key && DIVISIONS[key] ? [key] : (sportKeys || Object.keys(DIVISIONS));
 
       try {
         const response = {};

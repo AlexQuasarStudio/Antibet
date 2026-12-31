@@ -229,7 +229,7 @@ function renderUpdateLine() {
 
 async function fetchDivisions(date) {
   try {
-    const res = await fetch(`/api/divisions?date=${encodeURIComponent(date)}`, { cache: 'no-store' });
+    const res = await fetch(`/api/divisions?date=${encodeURIComponent(date)}&sport=football`, { cache: 'no-store' });
     if (res.ok) return await res.json();
   } catch { /* локальный прокси недоступен — переходим к снимку */ }
   const snap = await fetch(`data/snapshot-${date}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);

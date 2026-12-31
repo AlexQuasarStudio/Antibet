@@ -56,9 +56,10 @@ jobs:
       - name: Prepare site bundle
         run: |
           mkdir -p site/data
-          cp index.html styles.css app.js favicon.svg site/
+          cp index.html styles.css app.js hockey.js favicon.svg site/
           cp data/snapshot-${{ steps.date.outputs.date }}.json site/data/
           cp data/history.json site/data/ 2>/dev/null || true
+          cp data/hockey-history.json site/data/ 2>/dev/null || true
           echo "Копия статики:" && ls -la site/
 
       - name: Upload Pages artifact

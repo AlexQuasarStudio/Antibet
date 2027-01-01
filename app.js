@@ -1590,7 +1590,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     const lossInfo = featureMaxLossStreak(rows, panel);
     const lossRange = featureStreakRangeText(lossInfo);
     const header = `<div class="feature-card-head"><h3 title="${escapeAttr(panel.desc)}">${panel.title}</h3><span class="feature-rate">${pct} · ${countText}</span></div>`;
-    const lossLine = `<div class="feature-loss-line${lossInfo.max >= 3 ? ' is-long' : ''}" title="Максимальная серия подряд, когда особенность не выполнялась за выбранный период; дата — последний такой ряд">Макс. серия поражений подряд: <b>${lossInfo.max}</b>${lossRange ? ` · <span class="feature-streak-when">${escapeHtml(lossRange)}</span>` : ''}</div>`;
+    const lossLine = `<div class="feature-loss-line${lossInfo.max >= 3 ? ' is-long' : ''}" title="Максимальная серия подряд, когда особенность не выполнялась за выбранный период; дата — последний такой ряд">Макс. серия поражений подряд: <b>${lossInfo.max}</b>${lossRange ? ` · <span class="feature-streak-when">${escapeHtml(lossRange)}</span>` : ''} · <span class="feature-streak-runs">серий ≥3: <b>${lossInfo.runs3}</b></span></div>`;
     if (period === 'day') {
       return `
         <div class="feature-card tone-${panel.tone}">
@@ -1728,7 +1728,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     const lossInfo = histPanel ? featureMaxLossStreak(allFeatureRows, histPanel) : null;
     const lossRange = lossInfo ? featureStreakRangeText(lossInfo) : '';
     const lossLine = lossInfo != null
-      ? `<div class="feature-loss-line${lossInfo.max >= 3 ? ' is-long' : ''}" title="Максимальная серия подряд, когда особенность не выполнялась за всё время; дата — последний такой ряд">Макс. серия поражений подряд: <b>${lossInfo.max}</b>${lossRange ? ` · <span class="feature-streak-when">${escapeHtml(lossRange)}</span>` : ''}</div>`
+      ? `<div class="feature-loss-line${lossInfo.max >= 3 ? ' is-long' : ''}" title="Максимальная серия подряд, когда особенность не выполнялась за всё время; дата — последний такой ряд">Макс. серия поражений подряд: <b>${lossInfo.max}</b>${lossRange ? ` · <span class="feature-streak-when">${escapeHtml(lossRange)}</span>` : ''} · <span class="feature-streak-runs">серий ≥3: <b>${lossInfo.runs3}</b></span></div>`
       : '';
     return `
       <div class="feature-card tone-${panel.tone}">

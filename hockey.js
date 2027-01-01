@@ -744,9 +744,33 @@
     el.teamFilter.innerHTML = `<option value="all">Все команды</option>` + sorted.map((t) => `<option value="${escapeAttr(t)}">${escapeHtml(t)}</option>`).join('');
     if (sorted.includes(state.team)) el.teamFilter.value = state.team; else { state.team = 'all'; el.teamFilter.value = 'all'; }
   }
+  function logoUrl(value) {
+    if (!value) return '';
+    const s = String(value).trim();
+    const match = s.match(/src\s*=\s*["']([^"']+)["']/i);
+    return match ? match[1] : s;
+  }
+  function teamInitials(name) {
+    const words = String(name || '').replace(/\([^)]*\)/g, ' ').replace(/[.,]/g, ' ').split(/\s+/)
+      .filter((w) => w && !/^(люб|am)$/i.test(w) && !/^\d+$/.test(w));
+    if (!words.length) return '?';
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+  function teamHue(name) {
+    let hue = 0;
+    for (const ch of String(name || '')) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
+    return hue;
+  }
+  function logoFallback(name, hidden = false) {
+    return `<span class="team-logo-fallback" aria-hidden="true"${hidden ? ' hidden' : ''} style="--logo-hue:${teamHue(name)}">${escapeHtml(teamInitials(name))}</span>`;
+  }
   function logoHtml(m, side) {
-    const src = m.logos && m.logos[side];
-    return src ? `<img src="${escapeAttr(src)}" alt="" loading="lazy" onerror="this.style.display='none'">` : '';
+    const name = side === 'home' ? m.home : m.away;
+    const src = logoUrl(m && m.logos ? m.logos[side] : null);
+    const fallback = logoFallback(name);
+    if (!src) return fallback;
+    return `<img src="${escapeAttr(src)}" alt="" loading="lazy" onload="if(this.nextElementSibling)this.nextElementSibling.hidden=true" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.hidden=false">${fallback}`;
   }
   function goalsHtml(m) {
     if (m.source === 'history' || m.source === 'extra') return '';

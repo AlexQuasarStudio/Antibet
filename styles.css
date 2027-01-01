@@ -485,6 +485,23 @@ body {
   flex-shrink: 0;
   background: rgba(255, 255, 255, 0.05);
 }
+.team-logo-fallback {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  flex-shrink: 0;
+  background: hsl(var(--logo-hue, 210), 55%, 28%);
+  border: 1px solid hsla(var(--logo-hue, 210), 55%, 48%, 0.7);
+  color: #f8fafc;
+  font-size: 0.7rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+.team-logo-fallback[hidden] { display: none; }
 
 button.team {
   appearance: none;
@@ -849,13 +866,18 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
   margin-bottom: 12px;
 }
 
-.team-card-head .team-logo {
+.team-card-head .team-logo,
+.team-card-head .team-logo-fallback {
   width: 44px;
   height: 44px;
   border-radius: 12px;
   object-fit: contain;
   background: rgba(255, 255, 255, 0.05);
   flex-shrink: 0;
+}
+.team-card-head .team-logo-fallback {
+  background: hsl(var(--logo-hue, 210), 55%, 28%);
+  font-size: 0.9rem;
 }
 
 .team-card-head .team-name { font-size: 1.05rem; font-weight: 700; line-height: 1.2; }

@@ -2588,12 +2588,12 @@ function renderReport() {
 
   const teamsHtml = teams.map((st) => {
     const teamMatch = allMatches.find((m) => m.home === st.team || m.away === st.team);
-    const logo = teamMatch ? (teamMatch.home === st.team ? teamMatch.logos.home : teamMatch.logos.away) : null;
+    const logo = logoUrl(teamMatch ? (teamMatch.home === st.team ? teamMatch.logos.home : teamMatch.logos.away) : null);
     const draws = st.draws ?? 0;
     return `
       <div class="team-card" data-team="${escapeAttr(st.team)}">
         <div class="team-card-head">
-          ${logo ? `<img class="team-logo" src="${escapeAttr(logo)}" alt="" loading="lazy" onerror="this.style.display='none'">` : ''}
+          ${teamLogoBadgeHtml(st.team, logo)}
           <div>
             <div class="team-name">${escapeHtml(st.team)}</div>
             <div class="team-sub">${st.finished} матчей · ${st.wins} побед · ${draws} ничьих · ${st.losses} поражений</div>
@@ -3666,10 +3666,45 @@ function plural(n, one, few, many) {
   return many;
 }
 
+function logoUrl(value) {
+  if (!value) return '';
+  const s = String(value).trim();
+  const match = s.match(/src\s*=\s*["']([^"']+)["']/i);
+  return match ? match[1] : s;
+}
+
+function teamInitials(name) {
+  const words = String(name || '')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[.,]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w && !/^(люб|am)$/i.test(w) && !/^\d+$/.test(w));
+  if (!words.length) return '?';
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+  return (words[0][0] + words[1][0]).toUpperCase();
+}
+
+function teamHue(name) {
+  let hue = 0;
+  for (const ch of String(name || '')) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
+  return hue;
+}
+
+function teamLogoFallbackHtml(name, extraClass = '', hidden = false) {
+  return `<span class="team-logo-fallback${extraClass ? ' ' + extraClass : ''}" aria-hidden="true"${hidden ? ' hidden' : ''} style="--logo-hue:${teamHue(name)}">${escapeHtml(teamInitials(name))}</span>`;
+}
+
+function teamLogoBadgeHtml(name, value) {
+  const url = logoUrl(value);
+  const fallback = teamLogoFallbackHtml(name, 'team-card-logo-fallback');
+  if (!url) return fallback;
+  return `<img class="team-logo" src="${escapeAttr(url)}" alt="" loading="lazy" onload="if(this.nextElementSibling)this.nextElementSibling.hidden=true" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.hidden=false">${fallback}`;
+}
+
 function teamLogo(m, side) {
-  const logos = m && m.logos ? m.logos[side] : null;
-  if (logos) {
-    return `<img src="${escapeAttr(logos)}" alt="" loading="lazy" onerror="this.style.display='none'">`;
+  const url = logoUrl(m && m.logos ? m.logos[side] : null);
+  if (url) {
+    return `<img src="${escapeAttr(url)}" alt="" loading="lazy" onerror="this.style.display='none'">`;
   }
   return '';
 }
@@ -3720,22 +3755,43 @@ function setTeamButton(btn, side, m, name, isWinner) {
     const text = team || '—';
     if (nameEl.textContent !== text) nameEl.textContent = text;
   }
-  const url = m && m.logos ? m.logos[side] : null;
+  const url = logoUrl(m && m.logos ? m.logos[side] : null);
+  let fallback = btn.querySelector('.team-logo-fallback');
+  if (!fallback) {
+    fallback = document.createElement('span');
+    fallback.className = 'team-logo-fallback';
+    fallback.setAttribute('aria-hidden', 'true');
+    btn.insertBefore(fallback, nameEl || btn.firstChild);
+  }
+  fallback.textContent = teamInitials(team);
+  fallback.style.setProperty('--logo-hue', String(teamHue(team)));
   let img = btn.querySelector('img');
   if (url) {
     if (!img) {
       img = document.createElement('img');
       img.alt = '';
       img.loading = 'lazy';
-      img.addEventListener('error', () => { img.style.display = 'none'; });
-      btn.insertBefore(img, nameEl || btn.firstChild);
+      img.addEventListener('load', () => {
+        const fb = btn.querySelector('.team-logo-fallback');
+        if (fb) fb.hidden = true;
+      });
+      img.addEventListener('error', () => {
+        img.style.display = 'none';
+        const fb = btn.querySelector('.team-logo-fallback');
+        if (fb) fb.hidden = false;
+      });
+      btn.insertBefore(img, fallback);
     }
+    fallback.hidden = false;
     if (img.getAttribute('src') !== url) {
       img.style.display = '';
       img.setAttribute('src', url);
+    } else if (img.complete && img.naturalWidth > 0) {
+      fallback.hidden = true;
     }
-  } else if (img) {
-    img.remove();
+  } else {
+    if (img) img.remove();
+    fallback.hidden = false;
   }
 }
 

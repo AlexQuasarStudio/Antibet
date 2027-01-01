@@ -1364,6 +1364,7 @@ function featureLossSummaryHtml(rows, panels) {
       <article class="loss-summary-card${info.max >= 5 ? ' is-long' : ''}">
         <div class="loss-summary-head"><h3>${escapeHtml(panel.title)}</h3><span class="loss-summary-streak">${info.max} подряд</span></div>
         <div class="loss-summary-meta"><span>Когда: <b>${escapeHtml(featureStreakRangeText(info))}</b></span><span>Серий ≥3: ${info.runs3}</span><span>Проход: ${rate == null ? '—' : `${Math.round(rate * 100)}%`}</span></div>
+        ${featureStreakListHtml(info)}
       </article>`).join('')}</div>
   </section>`;
 }

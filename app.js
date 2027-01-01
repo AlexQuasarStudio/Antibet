@@ -1474,7 +1474,7 @@ function goalRecordsHtml() {
       <div class="feature-card-head"><h3>${title}</h3><span class="feature-rate">${value}</span></div>
       <div class="feature-card-desc">${fact}</div>
       <div class="record-meta">${matchMeta(best.m)}</div>
-      ${best.count > 1 ? `<div class="record-repeat">Такое значение встречается ${best.count} раз</div>` : ''}
+      ${best.count > 1 ? `<div class="record-repeat">Такое значение встречается ${best.count} ${plural(best.count, 'раз', 'раза', 'раз')}</div>` : ''}
     </article>` : '';
   const b = data.best;
   const cards = [
@@ -1485,6 +1485,67 @@ function goalRecordsHtml() {
   ].filter(Boolean);
   return `<section class="records-section" aria-label="Абсолютные рекорды по голам">
     <div class="feature-tables-head"><h2>Абсолютные рекорды по голам</h2><span class="feature-tables-note">Все дивизионы · вся загруженная история · ${data.count} матчей</span></div>
+    <div class="feature-grid records-grid">${cards.join('')}</div>
+  </section>`;
+}
+
+function comebackRecordsData() {
+  const matches = goalRecordMatches();
+  const best = {};
+  let comebacks = 0;
+  let big = 0;
+  const consider = (key, value, payload) => {
+    if (!best[key] || value > best[key].value) best[key] = { value, count: 1, ...payload };
+    else if (value === best[key].value) best[key].count += 1;
+  };
+  for (const m of matches) {
+    const p = periodSplits(m);
+    if (p.length < 2) continue;
+    const [h1, a1] = p[0];
+    const [h2, a2] = p[1];
+    const homeWin = m.homeScore > m.awayScore;
+    const awayWin = m.awayScore > m.homeScore;
+    let side = null, deficit = 0, second = 0;
+    if (homeWin && h1 < a1) { side = 'home'; deficit = a1 - h1; second = h2; }
+    else if (awayWin && a1 < h1) { side = 'away'; deficit = h1 - a1; second = a2; }
+    if (!side) continue;
+    comebacks += 1;
+    if (deficit >= 3) big += 1;
+    const total = m.homeScore + m.awayScore;
+    const payload = { m, side, deficit, total, second, h1, a1, h2, a2 };
+    consider('deficit', deficit, payload);
+    consider('total', total, payload);
+    consider('second', second, payload);
+  }
+  return { count: matches.length, comebacks, big, best };
+}
+
+function comebackRecordsHtml() {
+  const data = comebackRecordsData();
+  if (!data.best.deficit) return '';
+  const dayLabel = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}` : '—');
+  const divName = (m) => {
+    const div = CONFIG.divisions.find((d) => d.key === m.division);
+    return div ? div.name : (m.division || '—');
+  };
+  const path = (b) => `${b.h1}:${b.a1} → ${b.m.homeScore}:${b.m.awayScore}`;
+  const meta = (b) => `${escapeHtml(b.m.home)} — ${escapeHtml(b.m.away)} · ${escapeHtml(dayLabel(b.m.day))} · ${escapeHtml(divName(b.m))}`;
+  const card = (tone, title, best, value, fact) => best ? `
+    <article class="feature-card tone-${tone} record-card">
+      <div class="feature-card-head"><h3>${title}</h3><span class="feature-rate">${value}</span></div>
+      <div class="feature-card-desc">${fact}</div>
+      <div class="record-meta">${meta(best)}</div>
+      ${best.count > 1 ? `<div class="record-repeat">Такое значение встречается ${best.count} ${plural(best.count, 'раз', 'раза', 'раз')}</div>` : ''}
+    </article>` : '';
+  const b = data.best;
+  const share = data.count ? Math.round((data.comebacks / data.count) * 1000) / 10 : 0;
+  const cards = [
+    card('first', 'Максимальный отыгрыш после 1-го тайма', b.deficit, `${b.deficit.value} ${plural(b.deficit.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.deficit)}`),
+    card('hot', 'Самый результативный камбэк', b.total, `${b.total.value} ${plural(b.total.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.total)}`),
+    card('accent', 'Больше всего голов за 2-й тайм в камбэке', b.second, `${b.second.value} ${plural(b.second.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.second)}`),
+  ].filter(Boolean);
+  return `<section class="records-section comeback-records-section" aria-label="Рекордные камбэки">
+    <div class="feature-tables-head"><h2>Рекордные камбэки</h2><span class="feature-tables-note">Отыгрыш после 1-го тайма · ${data.comebacks} из ${data.count} матчей (${share}%) · с отставанием 3+ гола: ${data.big}</span></div>
     <div class="feature-grid records-grid">${cards.join('')}</div>
   </section>`;
 }
@@ -1878,6 +1939,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
   const densityHtml = goalDensitySectionHtml(rows, period);
   const timeDensityHtml = goalTimeDensitySectionHtml(rows, period);
   const recordsHtml = goalRecordsHtml();
+  const comebackRecordsHtmlValue = comebackRecordsHtml();
   const cards = panels.map((panel) => {
     const stat = featureStats(streakRows, panel);
     if (!stat.passed && !stat.eligible) return '';
@@ -1976,6 +2038,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     ${lossSummaryHtml}
     ${winSummaryHtml}
     ${recordsHtml}
+    ${comebackRecordsHtmlValue}
     ${densityHtml}
     ${timeDensityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;
@@ -2005,6 +2068,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
   const densityHtml = goalDensitySectionHtml(finishedRows, period);
   const timeDensityHtml = goalTimeDensitySectionHtml(finishedRows, period);
   const recordsHtml = goalRecordsHtml();
+  const comebackRecordsHtmlValue = comebackRecordsHtml();
   const allFeatureRows = finishedRows;
   const featureDefsByKey = new Map(featurePanelDefs().map((p) => [p.key, p]));
   const firstWin = (r) => firstScorerWinProbability(r.m, forms, baselines);
@@ -2083,6 +2147,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     ${lossSummaryHtml}
     ${winSummaryHtml}
     ${recordsHtml}
+    ${comebackRecordsHtmlValue}
     ${densityHtml}
     ${timeDensityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;

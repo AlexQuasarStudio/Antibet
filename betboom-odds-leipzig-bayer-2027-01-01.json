@@ -1,0 +1,120 @@
+{
+  "captured_at": "2027-01-01T16:33:06+03:00",
+  "source": "betboom.ru (Yandex Browser, вкладка BetBoom)",
+  "sport": "Футбол",
+  "league": "BudnesLiga 5x5. Лига 1. (2x12 мин.)",
+  "match": "РБ Лейпциг (люб) — Байер Л (люб)",
+  "status_at_last_capture": "1-й тайм, 2-я минута",
+  "score_at_last_capture": "0:0",
+  "note": "Снимок линии во время матча; коэффициенты меняются в live. Значения исходов и двойного шанса зафиксированы до старта и на 1-й минуте; тоталы — на 2-й минуте.",
+  "markets": {
+    "match_result": {
+      "home": 2.31,
+      "draw": 5.44,
+      "away": 2.01
+    },
+    "double_chance": {
+      "1X": 1.52,
+      "12": 1.10,
+      "X2": 1.40
+    },
+    "second_half_result": {
+      "home": 2.41,
+      "draw": 3.84,
+      "away": 2.16
+    },
+    "second_half_double_chance": {
+      "1X": 1.44,
+      "12": 1.17,
+      "X2": 1.37
+    },
+    "total_match": {
+      "5.5": {
+        "under": 2.16,
+        "over": 1.51
+      },
+      "6.5": {
+        "under": 1.61,
+        "over": 1.98
+      },
+      "7.5": {
+        "under": 1.31,
+        "over": 2.75
+      }
+    },
+    "total_leipzig": {
+      "2.5": {
+        "under": 2.11,
+        "over": 1.53
+      },
+      "second_half_1.5": {
+        "under": 1.70,
+        "over": 1.86
+      }
+    },
+    "total_bayer": {
+      "3.5": {
+        "under": 1.51,
+        "over": 2.16
+      },
+      "second_half_1.5": {
+        "under": 1.80,
+        "over": 1.75
+      }
+    },
+    "total_parity": {
+      "main": {
+        "even": 1.79,
+        "odd": 1.79
+      },
+      "second_half": {
+        "even": 1.79,
+        "odd": 1.79
+      },
+      "first_half": {
+        "even": 1.79,
+        "odd": 1.79
+      }
+    },
+    "first_half_total": {
+      "2.5": {
+        "under": 2.02,
+        "over": 1.58
+      },
+      "3.5": {
+        "under": 1.40,
+        "over": 2.40
+      }
+    },
+    "second_half_total": {
+      "2.5": {
+        "under": 2.35,
+        "over": 1.42
+      },
+      "3.5": {
+        "under": 1.56,
+        "over": 2.07
+      }
+    }
+  },
+  "observed_snapshots": [
+    {
+      "label": "до старта",
+      "status": "Событие не началось",
+      "score": "0:0",
+      "observed_markets": ["match_result", "double_chance", "second_half_result", "second_half_double_chance"]
+    },
+    {
+      "label": "1-й тайм, 1-я минута",
+      "status": "1Т, 1 мин",
+      "score": "0:0",
+      "observed_markets": ["match_result", "double_chance", "second_half_result", "second_half_double_chance"]
+    },
+    {
+      "label": "1-й тайм, 2-я минута",
+      "status": "1Т, 2 мин",
+      "score": "0:0",
+      "observed_markets": ["total_match", "total_leipzig", "total_bayer", "total_parity", "first_half_total", "second_half_total"]
+    }
+  ]
+}

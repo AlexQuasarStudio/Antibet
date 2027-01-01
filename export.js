@@ -9,6 +9,7 @@
 (function initExport() {
   const FOOTBALL_HISTORY = 'data/history.json';
   const HOCKEY_HISTORY = 'data/hockey-history.json';
+  const BETBOOM_MODEL = 'data/betboom-model.json';
   const FOOTBALL_EXTRA_KEY = 'antibet_football_extra_v1';
   const HOCKEY_EXTRA_KEY = 'antibet_hockey_extra_v2';
   const btn = document.getElementById('export-btn');
@@ -183,10 +184,11 @@
       '4. Сформируй итоговый набор стратегий с приоритетом: устойчивость + запас по EV + приемлемая просадка. Для каждой стратегии дай правило в виде, готовом к программной реализации.',
       '5. ОТДЕЛЬНО И ПОДРОБНО разбери вкладку «Сигналы»: оцени текущие правила сигналов (модельная вероятность, historical baseline, EV>0), включи в анализ экспресс по особенностям как отдельный сигнал, предложи пороги, дедупликацию, приоритизацию, частоту пересчёта и формат сигналов для live-ленты. Учти, что после появления реальной линии BetBoom сигналы должны считаться от её коэффициентов, маржи и fair odds, а не только от исторической частоты.',
       '',
-      'ПРО BLOK BETBOOM:',
-      '- Блок betboom_odds_model сейчас в статусе pending_screenshots; в нём лежат только текущие предположения приложения (fair=1/p, margin_factor=1/(0.5*1.8), model_odds=1/p/1.1111...).',
-      '- НЕ считай эти допущения реальной линией BetBoom. Когда блок будет заполнен из скриншотов, используй extracted_lines/derived_formulas/calibration для проверки арбитражных и value-стратегий.',
-      '- Если реальных коэффициентов BetBoom нет, явно помечай расчёт как модельную оценку.',
+      'ПРО БЛОК BETBOOM:',
+      '- Блок betboom_odds_model заполнен: статус empirical_model_reconstructed_v1, source_snapshots, extracted_lines, live_1x2_observations, derived_formulas и calibration.',
+      '- Модель цены: raw_i = 1/odds_i; overround = sum(raw_i)-1; normalized p_i = raw_i/sum(raw_j); fair_i = 1/p_i; odds_i = 1/(p_i*S_market). Маржа мультипликативная и зависит от семейства рынка: 1X2 ~11.45%, тоталы ~12.72%, 2-й тайм 1X2 ~13.95%, чёт/нечёт ~11.73%, double chance ~13.97%.',
+      '- Есть согласованность с пуассоновской моделью голов: pre-match fit lambda home 3.066 / away 3.252; live 1:1 remaining lambda 2.661 / 2.828; RMSE ~0.012. Это эмпирическая реконструкция ценообразования по снимкам, а не исходный код BetBoom; для повышения confidence нужна серия снимков.',
+      '- Используй extracted_lines/derived_formulas/calibration для пересчёта fair odds, overround, EV и проверки value/арбитражных стратегий; не подменяй реальные коэффициенты оценкой из приложения.',
       '',
       'ФОРМАТ ОТВЕТА:',
       'Верни структурированный JSON: summary, features[], anomalies[], strategies[], signals_analysis, signal_rules[], betboom_model_analysis, next_experiments[], caveats[].',
@@ -201,15 +203,16 @@
       language: 'ru',
       context: 'Antibet: данные BigSports.ru по виртуальным лигам — футбол 5×5 BudnesLiga (4 дивизиона) и хоккей RHL (7 дивизионов); запечённые истории, агрегаты по периодам и дивизионам.',
       task: 'Найти максимум особенностей, аномалий и выигрышных стратегий; отдельно проанализировать вкладку «Сигналы»; проверить устойчивость и подготовить правила для реализации.',
-      betboom_status: 'pending_screenshots; модель BetBoom будет вшита позже',
+      betboom_status: 'filled: empirical_model_reconstructed_v1 (data/betboom-model.json)',
       full_prompt: lines.join('\n'),
     };
   }
 
   async function buildExport() {
-    const [fbRaw, hkRaw] = await Promise.all([
+    const [fbRaw, hkRaw, betboomModel] = await Promise.all([
       fetch(FOOTBALL_HISTORY, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
       fetch(HOCKEY_HISTORY, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+      fetch(BETBOOM_MODEL, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
     ]);
     const fbBase = Array.isArray(fbRaw) ? fbRaw : (fbRaw && Array.isArray(fbRaw.matches) ? fbRaw.matches : []);
     const hkBase = Array.isArray(hkRaw) ? hkRaw : (hkRaw && Array.isArray(hkRaw.matches) ? hkRaw.matches : []);
@@ -237,17 +240,10 @@
         football: { baked_matches: fbBase.length, extra_client_matches: fb.extraCount, total_matches: fb.matches.length, note: 'Доступный сезон 2026: 01.07–31.12.2026; январь–июнь матчей в источнике нет.' },
         hockey: { baked_matches: hkBase.length, extra_client_matches: hk.extraCount, total_matches: hk.matches.length, note: 'История RHL за 2026 год.' },
       },
-      betboom_odds_model: {
-        status: 'pending_screenshots',
+      betboom_odds_model: betboomModel || {
+        status: 'model_file_unavailable',
         updated_at: null,
-        description: 'Заготовка под математическую модель линии BetBoom. После получения скриншотов сюда будут добавлены извлечённые коэффициенты, маржа, формулы и калибровки.',
-        current_in_app_assumptions: {
-          fair_odds: '1 / probability',
-          margin_factor: 1 / (0.5 * 1.8),
-          current_model_odds: '1 / probability / 1.1111111111111112',
-          note: 'В приложении сейчас используется оценка с маржой BetBoom 1.80 на два равновероятных исхода. Это не реальная линия БК.',
-        },
-        pending_inputs: ['скриншоты линии BetBoom', 'рынки и коэффициенты', 'маржа и правила округления', 'формулы пересчёта вероятностей', 'калибровка по историческим частотам'],
+        description: 'Файл data/betboom-model.json не загружен; проверь деплой или путь.',
         extracted_lines: [],
         derived_formulas: null,
         calibration: null,
@@ -274,18 +270,18 @@
           'разобрать и усилить правила генерации сигналов, пороги EV/edge и дедупликацию',
           'отделить устойчивые сигналы от шума и переобучения',
           'предложить приоритизацию сигналов и формат полей для live-ленты',
-          'учитывать модель BetBoom после заполнения betboom_odds_model: сигнал должен сравнивать вероятность с реальной линией, а не только с историей',
+          'учитывать заполненную модель BetBoom (betboom_odds_model): сигнал должен сравнивать вероятность с реальной линией, а не только с историей',
         ],
         express_signal: {
           included: true,
           description: 'Экспресс по особенностям из двух дивизионов отображается во вкладке «Сигналы» отдельной карточкой-сигналом: 2 ноги, суммарные вероятность, fair, модельный кэф, перевес и EV.',
           fields: ['legs', 'combined_probability_pct', 'combined_fair_odds', 'combined_model_odds', 'edge_pp', 'ev_pct'],
         },
-        betboom_integration: 'pending_screenshots: после парсинга линии BetBoom сигналы должны пересчитываться от реальных коэффициентов, маржи и fair odds BetBoom.',
+        betboom_integration: 'filled: модель ценообразования BetBoom в betboom_odds_model; сигналы должны пересчитываться от реальных коэффициентов, маржи и fair odds BetBoom по этой модели.',
       },
       astra_brief: [
         'Отдельно разбери вкладку «Сигналы»: правила генерации, пороги, дедупликацию, приоритизацию и связь с реальной линией BetBoom.',
-        'Проанализируй математическую модель линии BetBoom по скриншотам, когда блок betboom_odds_model будет заполнен.',
+        'Проанализируй заполненную математическую модель линии BetBoom в блоке betboom_odds_model (empirical_model_reconstructed_v1).',
         'Сравни реальные коэффициенты BetBoom с историческими частотами исходов и тоталов из data.football/hockey.',
         'Найди перекосы между линией БК и историческими вероятностями, оцени устойчивость по дивизионам и периодам.',
         'Предложи формулы и фильтры для стратегий; учитывай маржу и риск, не выдавай историческую частоту за гарантию.',

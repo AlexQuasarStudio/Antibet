@@ -3364,7 +3364,10 @@ async function loadList(silent = false) {
     const data = await fetchDivisions(state.date);
     listOk = true;
     state.snapshot = data && data._meta && data._meta.snapshot ? data._meta : null;
-    for (const div of CONFIG.divisions) {
+    const incomingCount = CONFIG.divisions.reduce((sum, div) => sum + (Array.isArray(data[div.key]) ? data[div.key].length : 0), 0);
+    const existingCount = [...state.divisions.values()].reduce((sum, entry) => sum + ((entry.matches || []).length), 0);
+    const keepExisting = existingCount > 0 && incomingCount === 0;
+    if (!keepExisting) for (const div of CONFIG.divisions) {
       const list = Array.isArray(data[div.key]) ? data[div.key] : [];
       const prev = state.divisions.get(div.key);
       const prevById = new Map(prev ? prev.matches.map((m) => [m.id, m]) : []);
@@ -3451,6 +3454,7 @@ async function loadList(silent = false) {
       const matchesWithDay = matches.map((m) => ({ ...m, day: m.day || state.date }));
       state.divisions.set(div.key, { division: div, matches: matchesWithDay });
     }
+    if (keepExisting) listOk = true;
   } catch (err) {
     // список не дошёл — показываем старую информацию, не чистим данные
     if (!silent) {
@@ -3547,6 +3551,7 @@ async function refreshLiveMatches() {
 
 async function loadAll(opts = {}) {
   const silent = !!opts.silent;
+  if (silent && state.date !== moscowDateInputValue()) return;
   await loadList(silent);
   await loadDetailsInBackground(silent);
   if (!silent) {

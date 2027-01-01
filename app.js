@@ -2959,7 +2959,8 @@ function renderTabs() {
     btn.addEventListener('click', () => {
       state.activeDivision = div.key;
       renderTabs();
-      renderMatches();
+      if (state.view === 'report') renderReport();
+      else renderMatches();
     });
     els.tabs.appendChild(btn);
   }

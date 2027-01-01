@@ -3468,16 +3468,6 @@ function renderMatchesNow() {
 
     // --- команды и счёт: у предстоящих/уточняемых счёт не показываем ---
     const played = m.status === 'finished' || m.status === 'live';
-    const scoreHtml = (played && m.homeScore !== null && m.awayScore !== null)
-      ? `<div class="score"><span class="num ${homeWin ? 'winner' : ''}">${m.homeScore}</span><span class="sep">:</span><span class="num ${awayWin ? 'winner' : ''}">${m.awayScore}</span></div>`
-      : `<div class="score"><span class="pending">— : —</span></div>`;
-
-    const body = `
-      <div class="match-body">
-        <button type="button" class="team home ${homeWin ? 'winner' : ''}" data-team="${escapeAttr(m.home || '')}" title="Показать матчи команды ${escapeAttr(m.home || '')}">${teamLogo(m, 'home')}<span class="team-name">${escapeHtml(m.home || '—')}</span></button>
-        ${scoreHtml}
-        <button type="button" class="team away ${awayWin ? 'winner' : ''}" data-team="${escapeAttr(m.away || '')}" title="Показать матчи команды ${escapeAttr(m.away || '')}">${teamLogo(m, 'away')}<span class="team-name">${escapeHtml(m.away || '—')}</span></button>
-      </div>`;
 
     // --- голы ---
     let goalsBlock = '';
@@ -3502,21 +3492,15 @@ function renderMatchesNow() {
     }
 
     const forecastBlock = isUpcoming && analysis && m.status !== 'pending' ? matchForecastHtml(m, analysis, forms, isNext) : '';
-    let content;
-    if (m.status === 'finished') {
-      content = `${head}${body}${goalsBlock}`;
-    } else if (m.status === 'live') {
-      content = `${head}${body}${forecastBlock}${goalsBlock}`;
-    } else {
-      const pending = m.loaded ? '' : `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
-      content = `${head}${body}${forecastBlock}${pending}`;
-    }
-    const fp = cardClass + '\u0001' + content;
-    if (card._fp !== fp || card.className !== cardClass) {
-      card.className = cardClass;
-      card.innerHTML = content;
-      card._fp = fp;
-    }
+    const pendingGoals = (m.status === 'finished' || m.status === 'live')
+      ? goalsBlock
+      : (m.loaded ? '' : '<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>');
+    const parts = ensureMatchCardStructure(card);
+    if (parts._headFp !== head) { parts.head.innerHTML = head; parts._headFp = head; }
+    if (parts._forecastFp !== forecastBlock) { parts.forecast.innerHTML = forecastBlock; parts._forecastFp = forecastBlock; }
+    if (parts._goalsFp !== pendingGoals) { parts.goals.innerHTML = pendingGoals; parts._goalsFp = pendingGoals; }
+    updateMatchBody(parts, m, homeWin, awayWin, played);
+    if (card.className !== cardClass) card.className = cardClass;
     if (prevEl) {
       if (prevEl.nextElementSibling !== card) els.matches.insertBefore(card, prevEl.nextElementSibling);
     } else if (els.matches.firstElementChild !== card) {
@@ -3688,6 +3672,110 @@ function teamLogo(m, side) {
     return `<img src="${escapeAttr(logos)}" alt="" loading="lazy" onerror="this.style.display='none'">`;
   }
   return '';
+}
+
+function ensureMatchCardStructure(card) {
+  if (card._parts) return card._parts;
+  card.innerHTML = `
+    <div class="match-part match-head-slot"></div>
+    <div class="match-body">
+      <button type="button" class="team home"><span class="team-name"></span></button>
+      <div class="score">
+        <span class="num home-num" hidden></span>
+        <span class="sep" hidden>:</span>
+        <span class="num away-num" hidden></span>
+        <span class="pending">— : —</span>
+      </div>
+      <button type="button" class="team away"><span class="team-name"></span></button>
+    </div>
+    <div class="match-part match-forecast-slot"></div>
+    <div class="match-part match-goals-slot"></div>`;
+  const parts = {
+    head: card.querySelector('.match-head-slot'),
+    body: card.querySelector('.match-body'),
+    forecast: card.querySelector('.match-forecast-slot'),
+    goals: card.querySelector('.match-goals-slot'),
+    homeBtn: card.querySelector('.team.home'),
+    awayBtn: card.querySelector('.team.away'),
+    score: card.querySelector('.score'),
+    homeNum: card.querySelector('.home-num'),
+    awayNum: card.querySelector('.away-num'),
+    sep: card.querySelector('.sep'),
+    pending: card.querySelector('.pending'),
+  };
+  card._parts = parts;
+  return parts;
+}
+
+function setTeamButton(btn, side, m, name, isWinner) {
+  if (!btn) return;
+  const nextClass = `team ${side}${isWinner ? ' winner' : ''}`;
+  if (btn.className !== nextClass) btn.className = nextClass;
+  const team = name || '';
+  if (btn.dataset.team !== team) btn.dataset.team = team;
+  const nextTitle = `Показать матчи команды ${team}`;
+  if (btn.title !== nextTitle) btn.title = nextTitle;
+  const nameEl = btn.querySelector('.team-name');
+  if (nameEl) {
+    const text = team || '—';
+    if (nameEl.textContent !== text) nameEl.textContent = text;
+  }
+  const url = m && m.logos ? m.logos[side] : null;
+  let img = btn.querySelector('img');
+  if (url) {
+    if (!img) {
+      img = document.createElement('img');
+      img.alt = '';
+      img.loading = 'lazy';
+      img.addEventListener('error', () => { img.style.display = 'none'; });
+      btn.insertBefore(img, nameEl || btn.firstChild);
+    }
+    if (img.getAttribute('src') !== url) {
+      img.style.display = '';
+      img.setAttribute('src', url);
+    }
+  } else if (img) {
+    img.remove();
+  }
+}
+
+function updateMatchBody(parts, m, homeWin, awayWin, played) {
+  setTeamButton(parts.homeBtn, 'home', m, m.home, homeWin);
+  setTeamButton(parts.awayBtn, 'away', m, m.away, awayWin);
+  const hasScore = played && m.homeScore !== null && m.awayScore !== null;
+  const nextHome = hasScore ? String(m.homeScore) : null;
+  const nextAway = hasScore ? String(m.awayScore) : null;
+  const prev = parts._scoreVals || null;
+  if (hasScore) {
+    if (parts.homeNum.textContent !== nextHome) parts.homeNum.textContent = nextHome;
+    if (parts.awayNum.textContent !== nextAway) parts.awayNum.textContent = nextAway;
+    parts.homeNum.hidden = false;
+    parts.awayNum.hidden = false;
+    parts.sep.hidden = false;
+    parts.pending.hidden = true;
+    parts.homeNum.classList.toggle('winner', !!homeWin);
+    parts.awayNum.classList.toggle('winner', !!awayWin);
+    const homeChanged = !!prev && prev.home !== nextHome && nextHome !== null;
+    const awayChanged = !!prev && prev.away !== nextAway && nextAway !== null;
+    if (homeChanged) {
+      parts.homeNum.classList.remove('score-changed', 'score-changed-home');
+      void parts.homeNum.offsetWidth;
+      parts.homeNum.classList.add('score-changed', 'score-changed-home');
+    }
+    if (awayChanged) {
+      parts.awayNum.classList.remove('score-changed', 'score-changed-away');
+      void parts.awayNum.offsetWidth;
+      parts.awayNum.classList.add('score-changed', 'score-changed-away');
+    }
+  } else {
+    parts.homeNum.hidden = true;
+    parts.awayNum.hidden = true;
+    parts.sep.hidden = true;
+    parts.pending.hidden = false;
+    parts.homeNum.classList.remove('winner', 'score-changed', 'score-changed-home');
+    parts.awayNum.classList.remove('winner', 'score-changed', 'score-changed-away');
+  }
+  parts._scoreVals = { home: nextHome, away: nextAway };
 }
 
 function escapeHtml(s) {

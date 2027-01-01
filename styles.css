@@ -387,6 +387,8 @@ body {
 }
 .matches[hidden] { display: none; }
 
+.match-part { display: contents; }
+
 .match {
   display: flex;
   flex-direction: column;
@@ -536,6 +538,15 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
   font-size: 1.6rem;
   font-weight: 800;
   letter-spacing: -0.03em;
+}
+.score [hidden] { display: none !important; }
+.score .num.score-changed { animation: score-pop 0.95s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.score .num.score-changed-home { --score-anim: #fca5a5; }
+.score .num.score-changed-away { --score-anim: #86efac; }
+@keyframes score-pop {
+  0% { color: var(--score-anim, var(--amber)); transform: scale(1.28); text-shadow: 0 0 18px rgba(251, 191, 36, 0.45); }
+  55% { color: var(--score-anim, var(--amber)); transform: scale(1.08); }
+  100% { transform: scale(1); text-shadow: none; }
 }
 
 .score .sep { color: var(--text-faint); font-weight: 300; }

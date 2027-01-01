@@ -1297,15 +1297,65 @@ function featureMaxLossStreak(rows, panel) {
     if (timeA !== timeB) return timeA.localeCompare(timeB);
     return ((a.m && a.m.id) || 0) - ((b.m && b.m.id) || 0);
   });
-  let current = 0, max = 0;
+  let current = [];
+  let max = 0, start = null, end = null, ids = new Set(), runs3 = 0;
+  const closeRun = () => {
+    if (current.length >= 3) runs3 += 1;
+  };
   for (const r of eligible) {
-    if (panel.pass(r)) current = 0;
-    else {
-      current += 1;
-      if (current > max) max = current;
+    if (panel.pass(r)) {
+      closeRun();
+      current = [];
+      continue;
+    }
+    current.push(r);
+    if (current.length >= max) {
+      max = current.length;
+      start = current[0];
+      end = r;
+      ids = new Set(current.map((x) => x.m.id));
     }
   }
-  return max;
+  closeRun();
+  return { max, start, end, ids, runs3 };
+}
+
+function featureShortDay(row) {
+  const day = String((row && row.day) || '');
+  const m = day.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : day;
+}
+
+function featureStreakRangeText(info) {
+  if (!info || !info.max || !info.start) return '';
+  const startDay = featureShortDay(info.start);
+  const endDay = featureShortDay(info.end || info.start);
+  if (startDay !== endDay) return `${startDay} — ${endDay}`;
+  const t1 = info.start.m && info.start.m.timeText;
+  const t2 = info.end && info.end.m && info.end.m.timeText;
+  if (t1 && t2 && t1 !== t2) return `${startDay} · ${t1}–${t2}`;
+  return startDay;
+}
+
+function featureLossSummaryHtml(rows, panels) {
+  const items = (panels || []).map((panel) => {
+    const info = featureMaxLossStreak(rows, panel);
+    if (info.max < 3) return null;
+    const stat = featureStats(rows, panel);
+    return { panel, info, rate: stat.rate };
+  }).filter(Boolean).sort((a, b) => (b.info.max - a.info.max) || String(a.panel.title).localeCompare(String(b.panel.title)));
+  if (!items.length) return '';
+  return `<section class="feature-loss-summary" aria-label="Сводка рядов поражений">
+    <div class="feature-tables-head">
+      <h2>Ряды поражений от 3 подряд</h2>
+      <span class="feature-tables-note">Максимальная серия по каждой особенности · дата — последний такой ряд · красным — серия 5+</span>
+    </div>
+    <div class="loss-summary-grid">${items.map(({ panel, info, rate }) => `
+      <article class="loss-summary-card${info.max >= 5 ? ' is-long' : ''}">
+        <div class="loss-summary-head"><h3>${escapeHtml(panel.title)}</h3><span class="loss-summary-streak">${info.max} подряд</span></div>
+        <div class="loss-summary-meta"><span>Когда: <b>${escapeHtml(featureStreakRangeText(info))}</b></span><span>Серий ≥3: ${info.runs3}</span><span>Проход: ${rate == null ? '—' : `${Math.round(rate * 100)}%`}</span></div>
+      </article>`).join('')}</div>
+  </section>`;
 }
 
 function featureChartSvg(points, panel) {
@@ -1528,6 +1578,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     ? (String(a.m.timeText || '').localeCompare(String(b.m.timeText || '')) || a.m.id - b.m.id)
     : (String(b.day).localeCompare(String(a.day)) || String(b.m.timeText || '').localeCompare(String(a.m.timeText || '')) || b.m.id - a.m.id)));
   const panels = featurePanelDefs();
+  const lossSummaryHtml = featureLossSummaryHtml(rows, panels);
   const densityHtml = goalDensitySectionHtml(rows, period);
   const timeDensityHtml = goalTimeDensitySectionHtml(rows, period);
   const cards = panels.map((panel) => {
@@ -1535,9 +1586,10 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     if (!stat.passed && !stat.eligible) return '';
     const pct = stat.rate == null ? '—' : `${Math.round(stat.rate * 100)}%`;
     const countText = `${stat.passed} из ${stat.eligible}${stat.eligible !== stat.total ? ` · всего ${stat.total}` : ''}`;
-    const lossStreak = featureMaxLossStreak(rows, panel);
+    const lossInfo = featureMaxLossStreak(rows, panel);
+    const lossRange = featureStreakRangeText(lossInfo);
     const header = `<div class="feature-card-head"><h3 title="${escapeAttr(panel.desc)}">${panel.title}</h3><span class="feature-rate">${pct} · ${countText}</span></div>`;
-    const lossLine = `<div class="feature-loss-line" title="Максимальная серия подряд, когда особенность не выполнялась за выбранный период">Макс. серия поражений подряд: <b>${lossStreak}</b></div>`;
+    const lossLine = `<div class="feature-loss-line${lossInfo.max >= 3 ? ' is-long' : ''}" title="Максимальная серия подряд, когда особенность не выполнялась за выбранный период; дата — последний такой ряд">Макс. серия поражений подряд: <b>${lossInfo.max}</b>${lossRange ? ` · <span class="feature-streak-when">${escapeHtml(lossRange)}</span>` : ''}</div>`;
     if (period === 'day') {
       return `
         <div class="feature-card tone-${panel.tone}">
@@ -1548,7 +1600,8 @@ function renderFinishedFeatureTables(matches, periodOverride) {
             <tbody>
               ${rows.map((r) => {
                 const ok = panel.pass(r);
-                return `<tr data-match-id="${r.m.id}" class="${ok ? 'feature-row-pass' : 'feature-row-fail'}" title="${ok ? 'Особенность выполнена' : 'Особенность не выполнена'}">
+                const inStreak = lossInfo.ids.has(r.m.id);
+                return `<tr data-match-id="${r.m.id}" class="${ok ? 'feature-row-pass' : 'feature-row-fail'}${inStreak ? ' feature-row-streak' : ''}" title="${ok ? 'Особенность выполнена' : 'Особенность не выполнена'}${inStreak ? ' · входит в максимальную серию поражений' : ''}">
                   <td class="ft-match"><span class="ft-time">${escapeHtml(r.m.timeText || '—')}</span><span class="ft-teams" title="${escapeAttr(`${r.m.home} — ${r.m.away}`)}">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
                   <td>${escapeHtml(panel.fact(r))}</td>
                   <td class="ft-prob">${r.m.homeScore}:${r.m.awayScore}</td>
@@ -1577,7 +1630,8 @@ function renderFinishedFeatureTables(matches, periodOverride) {
               <tbody>
                 ${rows.map((r) => {
                   const ok = panel.pass(r);
-                  return `<tr class="${ok ? 'feature-row-pass' : 'feature-row-fail'}" title="${ok ? 'Особенность выполнена' : 'Особенность не выполнена'}">
+                  const inStreak = lossInfo.ids.has(r.m.id);
+                  return `<tr class="${ok ? 'feature-row-pass' : 'feature-row-fail'}${inStreak ? ' feature-row-streak' : ''}" title="${ok ? 'Особенность выполнена' : 'Особенность не выполнена'}${inStreak ? ' · входит в максимальную серию поражений' : ''}">
                     <td class="ft-match"><span class="ft-time">${escapeHtml(`${r.day ? r.day.slice(8, 10) + '.' + r.day.slice(5, 7) : '—'} · ${r.m.timeText || '—'}`)}</span><span class="ft-teams" title="${escapeAttr(`${r.m.home} — ${r.m.away}`)}">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
                     <td>${escapeHtml(panel.fact(r))}</td>
                     <td class="ft-prob">${r.m.homeScore}:${r.m.awayScore}</td>
@@ -1611,6 +1665,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
       <span><i class="legend-dot tone-hot"></i>верховые рынки</span>
       <span><i class="legend-dot tone-accent"></i>лидерство после 1Т / обе забьют</span>
     </div>
+    ${lossSummaryHtml}
     ${densityHtml}
     ${timeDensityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;
@@ -1660,6 +1715,8 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     { key: 'btts', market: 'btts', pick: 'yes', title: 'Обе забьют', sub: 'BTTS', metric: (r) => r.a.pBtts, note: (r) => `≈ ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, noteFull: (r) => `Ожидаемые голы команд: ${r.a.model.lambdaHome.toFixed(1)} : ${r.a.model.lambdaAway.toFixed(1)}`, min: 0.8, tone: 'accent' },
     { key: 'h2o25', market: 'total_h2', line: 2.5, pick: 'over', title: '2-й тайм ТБ 2.5', sub: 'голы во втором тайме', metric: (r) => r.a.pOver25h2, note: (r) => `≈ ${r.a.model.lambda2.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda2.toFixed(1)} гола за 2-й тайм`, min: 0.55, tone: 'hot' },
   ];
+  const summaryPanels = panels.map((p) => featureDefsByKey.get(p.key)).filter(Boolean);
+  const lossSummaryHtml = featureLossSummaryHtml(allFeatureRows, summaryPanels);
   const rowsFor = (panel) => upcoming.map((m) => ({ m, a: analyses.get(m.id) }))
     .sort((x, y) => panel.metric(y) - panel.metric(x));
   const cards = panels.map((panel) => {
@@ -1667,9 +1724,10 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     if (!rows.length) return '';
     const baseProb = baselinePickProb(panel.market, panel.line, panel.pick, baselines);
     const histPanel = featureDefsByKey.get(panel.key);
-    const lossStreak = histPanel ? featureMaxLossStreak(allFeatureRows, histPanel) : null;
-    const lossLine = lossStreak != null
-      ? `<div class="feature-loss-line" title="Максимальная серия подряд, когда особенность не выполнялась за всё время">Макс. серия поражений подряд: <b>${lossStreak}</b></div>`
+    const lossInfo = histPanel ? featureMaxLossStreak(allFeatureRows, histPanel) : null;
+    const lossRange = lossInfo ? featureStreakRangeText(lossInfo) : '';
+    const lossLine = lossInfo != null
+      ? `<div class="feature-loss-line${lossInfo.max >= 3 ? ' is-long' : ''}" title="Максимальная серия подряд, когда особенность не выполнялась за всё время; дата — последний такой ряд">Макс. серия поражений подряд: <b>${lossInfo.max}</b>${lossRange ? ` · <span class="feature-streak-when">${escapeHtml(lossRange)}</span>` : ''}</div>`
       : '';
     return `
       <div class="feature-card tone-${panel.tone}">
@@ -1711,6 +1769,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
       <span><i class="legend-dot tone-hot"></i>верховые рынки</span>
       <span><i class="legend-dot tone-accent"></i>обе забьют</span>
     </div>
+    ${lossSummaryHtml}
     ${densityHtml}
     ${timeDensityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;

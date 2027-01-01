@@ -42,6 +42,14 @@ function moscowDateInputValue(d = new Date()) {
 
 /* ---------- Состояние ---------- */
 
+const MATCH_BATCH = 12;
+const FEATURE_BATCH = 20;
+const HISTORY_BATCH = 20;
+const SIGNALS_BATCH = 20;
+const signalCache = new Map();
+let matchesSentinelObserver = null;
+let featureTablesCache = { key: '', html: '' };
+
 const state = {
   date: moscowDateInputValue(),
   activeDivision: 'a',
@@ -69,6 +77,13 @@ const state = {
   hiddenAt: null,
   featurePeriod: 'day', // 'day' | 'week' | 'month'
   lastRefreshAnimAt: 0,
+  dataVersion: 0,
+  matchVisibleLimit: MATCH_BATCH,
+  matchListKey: '',
+  featureVisibleLimit: FEATURE_BATCH,
+  featureListKey: '',
+  historyVisibleLimit: HISTORY_BATCH,
+  signalsVisibleLimit: SIGNALS_BATCH,
 };
 
 /* ---------- DOM ---------- */
@@ -543,12 +558,18 @@ function baselinePickProb(market, line, pick, baselines) {
   return null;
 }
 
+const LOG_FACT = [0, 0];
+for (let i = 2; i <= 64; i++) LOG_FACT[i] = LOG_FACT[i - 1] + Math.log(i);
+
 function poissonPmf(k, lambda) {
   if (k < 0) return 0;
   if (lambda <= 0) return k === 0 ? 1 : 0;
-  let logp = -lambda + k * Math.log(lambda);
-  for (let i = 2; i <= k; i++) logp -= Math.log(i);
-  return Math.exp(logp);
+  let lf = LOG_FACT[k];
+  if (lf === undefined) {
+    lf = 0;
+    for (let i = 2; i <= k; i++) lf += Math.log(i);
+  }
+  return Math.exp(-lambda + k * Math.log(lambda) - lf);
 }
 
 function poissonCdf(n, lambda) {
@@ -570,55 +591,72 @@ function matchHalfGoals(m) {
   return { h1, h2 };
 }
 
+function emptyTeamProfile() {
+  return { games: 0, gf: 0, ga: 0, gf1: 0, gf2: 0, ga1: 0, ga2: 0, halfGames: 0 };
+}
+
+function adjustTeamProfileMatch(prof, m, isHome, sign = 1) {
+  if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) return;
+  prof.games += sign;
+  prof.gf += sign * (isHome ? m.homeScore : m.awayScore);
+  prof.ga += sign * (isHome ? m.awayScore : m.homeScore);
+  const p = periodSplits(m);
+  if (p[0] && p[1]) {
+    prof.gf1 += sign * (isHome ? p[0][0] : p[0][1]);
+    prof.ga1 += sign * (isHome ? p[0][1] : p[0][0]);
+    prof.gf2 += sign * (isHome ? p[1][0] : p[1][1]);
+    prof.ga2 += sign * (isHome ? p[1][1] : p[1][0]);
+    prof.halfGames += sign;
+  }
+}
+
 function teamGoalProfile(teamName, matches, excludeId) {
-  const prof = { games: 0, gf: 0, ga: 0, gf1: 0, gf2: 0, ga1: 0, ga2: 0, halfGames: 0 };
+  const prof = emptyTeamProfile();
   for (const m of matches) {
     if (m.status !== 'finished') continue;
     if (excludeId != null && m.id === excludeId) continue;
     if (m.home !== teamName && m.away !== teamName) continue;
-    if (m.homeScore === null || m.awayScore === null) continue;
-    const isHome = m.home === teamName;
-    prof.games += 1;
-    prof.gf += isHome ? m.homeScore : m.awayScore;
-    prof.ga += isHome ? m.awayScore : m.homeScore;
-    const p = periodSplits(m);
-    if (p[0] && p[1]) {
-      prof.gf1 += isHome ? p[0][0] : p[0][1];
-      prof.ga1 += isHome ? p[0][1] : p[0][0];
-      prof.gf2 += isHome ? p[1][0] : p[1][1];
-      prof.ga2 += isHome ? p[1][1] : p[1][0];
-      prof.halfGames += 1;
-    }
+    adjustTeamProfileMatch(prof, m, m.home === teamName, 1);
   }
   return prof;
 }
 
-function leagueGoalBaseline(matches, excludeId) {
-  let goals = 0, p1 = 0, p2 = 0, games = 0, halfGames = 0;
-  for (const m of matches) {
-    if (m.status !== 'finished') continue;
-    if (excludeId != null && m.id === excludeId) continue;
-    if (m.homeScore === null || m.awayScore === null) continue;
-    games += 1;
-    goals += m.homeScore + m.awayScore;
-    const p = periodSplits(m);
-    if (p[0] && p[1]) {
-      p1 += p[0][0] + p[0][1];
-      p2 += p[1][0] + p[1][1];
-      halfGames += 1;
-    }
+function emptyLeagueRaw() {
+  return { games: 0, goals: 0, p1: 0, p2: 0, halfGames: 0 };
+}
+
+function adjustLeagueBaseline(raw, m, sign = 1) {
+  if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) return;
+  raw.games += sign;
+  raw.goals += sign * (m.homeScore + m.awayScore);
+  const p = periodSplits(m);
+  if (p[0] && p[1]) {
+    raw.p1 += sign * (p[0][0] + p[0][1]);
+    raw.p2 += sign * (p[1][0] + p[1][1]);
+    raw.halfGames += sign;
   }
-  const avgPerTeam = games ? goals / (games * 2) : 2.6;
-  const halfTotal = p1 + p2;
-  const p1Share = halfTotal > 0 ? p1 / halfTotal : 0.5;
+}
+
+function finishLeagueBase(raw) {
+  const games = raw.games;
+  const avgPerTeam = games ? raw.goals / (games * 2) : 2.6;
+  const halfTotal = raw.p1 + raw.p2;
+  const p1Share = halfTotal > 0 ? raw.p1 / halfTotal : 0.5;
   return { games, avgPerTeam, p1Share };
 }
 
-function goalsModel(homeName, awayName, matches, excludeId) {
-  const base = leagueGoalBaseline(matches, excludeId);
+function leagueGoalBaseline(matches, excludeId) {
+  const raw = emptyLeagueRaw();
+  for (const m of matches) {
+    if (m.status !== 'finished') continue;
+    if (excludeId != null && m.id === excludeId) continue;
+    adjustLeagueBaseline(raw, m, 1);
+  }
+  return finishLeagueBase(raw);
+}
+
+function goalsModelFromStats(h, a, base) {
   const lg = base.avgPerTeam > 0.2 ? base.avgPerTeam : 2.6;
-  const h = teamGoalProfile(homeName, matches, excludeId);
-  const a = teamGoalProfile(awayName, matches, excludeId);
   // усадка к среднему: чем меньше матчей у команды, тем ближе к лиге
   const shrink = (prof) => Math.min(1, prof.games / 4);
   const hSh = shrink(h), aSh = shrink(a);
@@ -643,12 +681,14 @@ function goalsModel(homeName, awayName, matches, excludeId) {
 
   // исход и самый вероятный счёт через матрицу Пуассона
   const MAX = 9;
+  const homePmf = Array.from({ length: MAX + 1 }, (_, k) => poissonPmf(k, lambdaHome));
+  const awayPmf = Array.from({ length: MAX + 1 }, (_, k) => poissonPmf(k, lambdaAway));
   let pHome = 0, pDraw = 0, pAway = 0;
   let top = { home: 0, away: 0, p: 0 };
   for (let i = 0; i <= MAX; i++) {
-    const pi = poissonPmf(i, lambdaHome);
+    const pi = homePmf[i];
     for (let j = 0; j <= MAX; j++) {
-      const p = pi * poissonPmf(j, lambdaAway);
+      const p = pi * awayPmf[j];
       if (i > j) pHome += p; else if (i === j) pDraw += p; else pAway += p;
       if (p > top.p) top = { home: i, away: j, p };
     }
@@ -664,6 +704,14 @@ function goalsModel(homeName, awayName, matches, excludeId) {
   };
 }
 
+function goalsModel(homeName, awayName, matches, excludeId) {
+  return goalsModelFromStats(
+    teamGoalProfile(homeName, matches, excludeId),
+    teamGoalProfile(awayName, matches, excludeId),
+    leagueGoalBaseline(matches, excludeId),
+  );
+}
+
 function estimateOdds(homeName, awayName, allMatches) {
   const model = goalsModel(homeName, awayName, allMatches || []);
   return {
@@ -674,11 +722,12 @@ function estimateOdds(homeName, awayName, allMatches) {
 }
 
 function poissonOutcomeProb(lh, la) {
+  const hp = Array.from({ length: 10 }, (_, k) => poissonPmf(k, lh));
+  const ap = Array.from({ length: 10 }, (_, k) => poissonPmf(k, la));
   let home = 0, draw = 0, away = 0;
   for (let i = 0; i <= 9; i++) {
-    const pi = poissonPmf(i, lh);
     for (let j = 0; j <= 9; j++) {
-      const pr = pi * poissonPmf(j, la);
+      const pr = hp[i] * ap[j];
       if (i > j) home += pr; else if (i === j) draw += pr; else away += pr;
     }
   }
@@ -812,6 +861,8 @@ function signalAutoKey(matchId, market, line, pick) {
 }
 
 function collectSignalsForDivision(divKey) {
+  const cacheKey = `${divKey}|${state.date}|${state.dataVersion}|${state.historyLoaded ? 1 : 0}|${(state.historyMatches || []).length}`;
+  if (signalCache.has(cacheKey)) return signalCache.get(cacheKey).slice();
   const entry = state.divisions.get(divKey);
   const matches = entry ? entry.matches : [];
   const allMatches = collectDivisionMatchesAllDates(divKey);
@@ -825,7 +876,9 @@ function collectSignalsForDivision(divKey) {
       out.push({ m, t, live: m.status === 'live', division: divKey });
     }
   }
-  return out;
+  if (signalCache.size > 32) signalCache.clear();
+  signalCache.set(cacheKey, out);
+  return out.slice();
 }
 
 function autoPlaceSignalBets() {
@@ -1344,25 +1397,43 @@ function featureRowFromMatch(m, day) {
 }
 
 function featureStats(rows, panel) {
-  const eligible = rows.filter(panel.eligible || (() => true));
-  const passed = rows.filter(panel.pass);
-  return {
-    passed: passed.length,
-    total: rows.length,
-    eligible: eligible.length,
-    rate: eligible.length ? passed.length / eligible.length : null,
+  const cacheKey = panel.key || panel.title;
+  const cache = rows && rows._featureStatsCache;
+  if (cache && cache.has(cacheKey)) return cache.get(cacheKey);
+  let eligible = 0;
+  let passed = 0;
+  const eligibleFn = panel.eligible || (() => true);
+  for (const r of (rows || [])) {
+    if (eligibleFn(r)) eligible += 1;
+    if (panel.pass(r)) passed += 1;
+  }
+  const res = {
+    passed,
+    total: rows ? rows.length : 0,
+    eligible,
+    rate: eligible ? passed / eligible : null,
   };
+  if (rows) {
+    if (!rows._featureStatsCache) rows._featureStatsCache = new Map();
+    rows._featureStatsCache.set(cacheKey, res);
+  }
+  return res;
 }
 
 function featureStreakInfo(rows, panel, kind = 'loss') {
+  const cacheKey = `${kind}:${panel.key || panel.title}`;
+  const cache = rows && rows._featureStreakCache;
+  if (cache && cache.has(cacheKey)) return cache.get(cacheKey);
   const eligible = (rows || []).filter(panel.eligible || (() => true));
-  eligible.sort((a, b) => {
-    const dayA = String(a.day || ''), dayB = String(b.day || '');
-    if (dayA !== dayB) return dayA.localeCompare(dayB);
-    const timeA = String((a.m && a.m.timeText) || ''), timeB = String((b.m && b.m.timeText) || '');
-    if (timeA !== timeB) return timeA.localeCompare(timeB);
-    return ((a.m && a.m.id) || 0) - ((b.m && b.m.id) || 0);
-  });
+  if (!(rows && rows._streakSorted)) {
+    eligible.sort((a, b) => {
+      const dayA = String(a.day || ''), dayB = String(b.day || '');
+      if (dayA !== dayB) return dayA.localeCompare(dayB);
+      const timeA = String((a.m && a.m.timeText) || ''), timeB = String((b.m && b.m.timeText) || '');
+      if (timeA !== timeB) return timeA.localeCompare(timeB);
+      return ((a.m && a.m.id) || 0) - ((b.m && b.m.id) || 0);
+    });
+  }
   const isEvent = (r) => (kind === 'win' ? !!panel.pass(r) : !panel.pass(r));
   let current = [];
   let max = 0, start = null, end = null, ids = new Set();
@@ -1387,7 +1458,12 @@ function featureStreakInfo(rows, panel, kind = 'loss') {
     }
   }
   closeRun();
-  return { max, start, end, ids, runs3: runs.length, runs };
+  const res = { max, start, end, ids, runs3: runs.length, runs };
+  if (rows) {
+    if (!rows._featureStreakCache) rows._featureStreakCache = new Map();
+    rows._featureStreakCache.set(cacheKey, res);
+  }
+  return res;
 }
 
 function featureMaxLossStreak(rows, panel) {
@@ -1475,12 +1551,18 @@ function featureChartSvg(points, panel) {
 }
 
 function featureDailyPoints(rows, days, panel) {
+  const byDay = new Map();
+  const eligibleFn = panel.eligible || (() => true);
+  for (const r of rows) {
+    if (!r || !r.day) continue;
+    let b = byDay.get(r.day);
+    if (!b) { b = { n: 0, w: 0 }; byDay.set(r.day, b); }
+    if (eligibleFn(r)) b.n += 1;
+    if (panel.pass(r)) b.w += 1;
+  }
   return days.map((day) => {
-    const dayRows = rows.filter((r) => r.day === day);
-    const eligible = dayRows.filter(panel.eligible || (() => true));
-    const passed = dayRows.filter(panel.pass).length;
-    const total = eligible.length;
-    return { day, n: total, w: passed, rate: total ? passed / total : null };
+    const b = byDay.get(day) || { n: 0, w: 0 };
+    return { day, n: b.n, w: b.w, rate: b.n ? b.w / b.n : null };
   });
 }
 
@@ -1673,18 +1755,42 @@ function renderFinishedFeatureTables(matches, periodOverride) {
   rows.sort((a, b) => (period === 'day'
     ? (String(a.m.timeText || '').localeCompare(String(b.m.timeText || '')) || a.m.id - b.m.id)
     : (String(b.day).localeCompare(String(a.day)) || String(b.m.timeText || '').localeCompare(String(a.m.timeText || '')) || b.m.id - a.m.id)));
+  const featureListKey = `${state.date}|${state.activeDivision}|${period}|${rows.length}|${rows[0] && rows[0].m ? rows[0].m.id : ''}|${rows[rows.length - 1] && rows[rows.length - 1].m ? rows[rows.length - 1].m.id : ''}`;
+  if (state.featureListKey !== featureListKey) {
+    state.featureListKey = featureListKey;
+    state.featureVisibleLimit = FEATURE_BATCH;
+    state.featureOpenKey = null;
+  }
+  const featureRowLimit = period === 'day' ? rows.length : Math.max(FEATURE_BATCH, state.featureVisibleLimit || FEATURE_BATCH);
+  const featureCacheKey = `${featureListKey}|${featureRowLimit}|${state.featureOpenKey || ''}|${state.dataVersion}|${state.historyLoaded ? 1 : 0}`;
+  if (featureTablesCache.key === featureCacheKey && featureTablesCache.html) {
+    if (els.featureTables._html !== featureTablesCache.html) {
+      els.featureTables.innerHTML = featureTablesCache.html;
+      els.featureTables._html = featureTablesCache.html;
+    }
+    els.featureTables.hidden = state.view !== 'features';
+    return;
+  }
+  const streakRows = rows.slice().sort((a, b) => {
+    const dayA = String(a.day || ''), dayB = String(b.day || '');
+    if (dayA !== dayB) return dayA.localeCompare(dayB);
+    const timeA = String((a.m && a.m.timeText) || ''), timeB = String((b.m && b.m.timeText) || '');
+    if (timeA !== timeB) return timeA.localeCompare(timeB);
+    return ((a.m && a.m.id) || 0) - ((b.m && b.m.id) || 0);
+  });
+  streakRows._streakSorted = true;
   const panels = featurePanelDefs();
-  const lossSummaryHtml = featureLossSummaryHtml(rows, panels);
-  const winSummaryHtml = featureWinSummaryHtml(rows, panels);
+  const lossSummaryHtml = featureLossSummaryHtml(streakRows, panels);
+  const winSummaryHtml = featureWinSummaryHtml(streakRows, panels);
   const densityHtml = goalDensitySectionHtml(rows, period);
   const timeDensityHtml = goalTimeDensitySectionHtml(rows, period);
   const cards = panels.map((panel) => {
-    const stat = featureStats(rows, panel);
+    const stat = featureStats(streakRows, panel);
     if (!stat.passed && !stat.eligible) return '';
     const pct = stat.rate == null ? '—' : `${Math.round(stat.rate * 100)}%`;
     const countText = `${stat.passed} из ${stat.eligible}${stat.eligible !== stat.total ? ` · всего ${stat.total}` : ''}`;
-    const lossInfo = featureMaxLossStreak(rows, panel);
-    const winInfo = featureMaxWinStreak(rows, panel);
+    const lossInfo = featureMaxLossStreak(streakRows, panel);
+    const winInfo = featureMaxWinStreak(streakRows, panel);
     const lossRange = featureStreakRangeText(lossInfo);
     const winRange = featureStreakRangeText(winInfo);
     const header = `<div class="feature-card-head"><h3 title="${escapeAttr(panel.desc)}">${panel.title}</h3><span class="feature-rate">${pct} · ${countText}</span></div>`;
@@ -1717,8 +1823,10 @@ function renderFinishedFeatureTables(matches, periodOverride) {
         </div>`;
     }
     const points = featureDailyPoints(rows, days, panel);
+    const visibleRows = rows.slice(0, featureRowLimit);
+    const moreRows = rows.length - visibleRows.length;
     return `
-      <div class="feature-card tone-${panel.tone} feature-card-period">
+      <div class="feature-card tone-${panel.tone} feature-card-period" data-feature-key="${panel.key}">
         ${header}
         ${streakLines}
         <div class="feature-card-desc">${escapeHtml(panel.desc)}</div>
@@ -1726,13 +1834,13 @@ function renderFinishedFeatureTables(matches, periodOverride) {
           ${featureChartSvg(points, panel)}
           <div class="feature-chart-meta"><span>${days[0].slice(8, 10)}.${days[0].slice(5, 7)}</span><span>доля по дням · 100% = все подходящие матчи</span><span>${days[days.length - 1].slice(8, 10)}.${days[days.length - 1].slice(5, 7)}</span></div>
         </div>
-        <details class="feature-all">
+        <details class="feature-all"${state.featureOpenKey === panel.key ? ' open' : ''}>
           <summary>Все матчи · ${rows.length}</summary>
           <div class="feature-all-scroll">
             <table class="feature-table feature-table-actual">
               <thead><tr><th>Матч</th><th>Факт</th><th>Счёт</th><th>Статус</th></tr></thead>
               <tbody>
-                ${rows.map((r) => {
+                ${visibleRows.map((r) => {
                   const ok = panel.pass(r);
                   const inStreak = lossInfo.ids.has(r.m.id);
                   const inWinStreak = winInfo.ids.has(r.m.id);
@@ -1745,6 +1853,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
                 }).join('')}
               </tbody>
             </table>
+            ${moreRows > 0 ? `<div class="feature-more-row"><span>Показано ${visibleRows.length} из ${rows.length}</span><button type="button" class="btn feature-more-btn" data-feature-more="1">Показать ещё ${Math.min(FEATURE_BATCH, moreRows)}</button></div>` : ''}
           </div>
         </details>
       </div>`;
@@ -1775,6 +1884,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     ${densityHtml}
     ${timeDensityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;
+  featureTablesCache = { key: featureCacheKey, html: tablesHtml };
   if (els.featureTables._html !== tablesHtml) {
     els.featureTables.innerHTML = tablesHtml;
     els.featureTables._html = tablesHtml;
@@ -1986,6 +2096,29 @@ function simulateTotalsStrategies(matches) {
     return (s[field] - (hitCurrent ? 1 : 0)) / n;
   };
 
+  // Один проход по истории вместо goalsModel(...) на каждый матч:
+  // общие профили команд и лиги, затем вычитаем оцениваемый матч.
+  const leagueRaw = emptyLeagueRaw();
+  const teamRaw = new Map();
+  for (const m of finished) {
+    adjustLeagueBaseline(leagueRaw, m, 1);
+    for (const [team, isHome] of [[m.home, true], [m.away, false]]) {
+      if (!team) continue;
+      let prof = teamRaw.get(team);
+      if (!prof) { prof = emptyTeamProfile(); teamRaw.set(team, prof); }
+      adjustTeamProfileMatch(prof, m, isHome, 1);
+    }
+  }
+  const modelForFinished = (m) => {
+    const lg = { ...leagueRaw };
+    adjustLeagueBaseline(lg, m, -1);
+    const h = teamRaw.get(m.home) ? { ...teamRaw.get(m.home) } : emptyTeamProfile();
+    const a = teamRaw.get(m.away) ? { ...teamRaw.get(m.away) } : emptyTeamProfile();
+    adjustTeamProfileMatch(h, m, true, -1);
+    adjustTeamProfileMatch(a, m, false, -1);
+    return goalsModelFromStats(h, a, finishLeagueBase(lg));
+  };
+
   const strategyDefs = [
     { key: 'all_o45', title: 'ТБ 4.5 матча — все матчи', target: 'o45', minN: MIN_N },
     { key: 'all_o55', title: 'ТБ 5.5 матча — все матчи', target: 'o55', minN: MIN_N },
@@ -2015,7 +2148,7 @@ function simulateTotalsStrategies(matches) {
   };
 
   for (const m of finished) {
-    const model = goalsModel(m.home, m.away, matches, m.id);
+    const model = modelForFinished(m);
     const halves = matchHalfGoals(m);
     const total = m.homeScore + m.awayScore;
     const pMap = {};
@@ -2375,6 +2508,7 @@ async function syncMissedFootballDays() {
         if (footballRememberFinished(row)) changed = true;
       }
     }
+    if (changed) state.dataVersion += 1;
     day = featureDateShift(day, -1);
     guard += 1;
   }
@@ -2396,6 +2530,7 @@ async function loadHistoryData() {
     for (const m of extra) if (m && m.id && !known.has(m.id) && m.homeScore != null && m.awayScore != null) { known.add(m.id); merged.push(footballHistoryRow({ ...m, source: 'extra' })); }
     state.historyMatches = merged;
     state.historyLoaded = true;
+    state.dataVersion += 1;
     autoPlaceSignalBets();
     renderMatches();
     renderSummary();
@@ -2957,8 +3092,10 @@ function renderHistory() {
   const totalStake = state.wallet.bets.reduce((a, b) => a + b.stake, 0);
   const totalWon = state.wallet.bets.filter((b) => b.status === 'won').reduce((a, b) => a + b.payout - b.stake, 0);
   const losses = state.wallet.bets.filter((b) => b.status === 'lost').reduce((a, b) => a + b.stake, 0);
+  const historyLimit = Math.max(HISTORY_BATCH, state.historyVisibleLimit || HISTORY_BATCH);
+  const visibleHistory = history.slice(0, historyLimit);
 
-  const rows = history.map((b) => {
+  const rows = visibleHistory.map((b) => {
     const m = collectAllMatches().find((x) => x.id === b.matchId)
       || computeCachedDivisionMatches().find((x) => x.id === b.matchId)
       || (b.home && b.away ? { home: b.home, away: b.away } : null);
@@ -2981,8 +3118,14 @@ function renderHistory() {
   els.historyBox.innerHTML = `
     <h3>${svg}История ставок</h3>
     <div class="wallet-history">${rows || '<div style="color:var(--text-dim);font-size:.82rem">Пока нет ставок. Автоставки появятся после первых сигналов.</div>'}</div>
+    ${history.length > visibleHistory.length ? `<div class="pagination-bar pagination-compact"><span class="pagination-note">Показано ${visibleHistory.length} из ${history.length}</span><button class="btn" id="history-more-btn" type="button">Показать ещё ${Math.min(HISTORY_BATCH, history.length - visibleHistory.length)}</button></div>` : ''}
     ${state.wallet.bets.length ? `<div class="history-total"><span>Итого в ставки: <b>${totalStake} ₽</b></span><span>Прибыль: <b style="color:${totalWon - losses >= 0 ? 'var(--accent)' : 'var(--live)'}">${totalWon - losses >= 0 ? '+' : ''}${totalWon - losses} ₽</b></span></div>` : ''}
   `;
+  const historyMore = document.getElementById('history-more-btn');
+  if (historyMore) historyMore.addEventListener('click', () => {
+    state.historyVisibleLimit = (state.historyVisibleLimit || HISTORY_BATCH) + HISTORY_BATCH;
+    renderHistory();
+  });
 }
 
 function svgWallet() {
@@ -3193,6 +3336,11 @@ function renderMatchesNow() {
   const dayMatches = entry ? entry.matches : [];
   const matches = collectPeriodMatchesForActive();
   const filtered = sortedMatches(filteredMatches(matches));
+  const matchListKey = `${state.date}|${state.activeDivision}|${state.matchPeriod}|${state.filterStatus}|${state.filterTeam}|${state.sortFresh ? 1 : 0}`;
+  if (state.matchListKey !== matchListKey) {
+    state.matchListKey = matchListKey;
+    state.matchVisibleLimit = MATCH_BATCH;
+  }
   renderExpress();
 
   if (!matches.length) {
@@ -3203,9 +3351,11 @@ function renderMatchesNow() {
         </svg>
         <p>Нет матчей за выбранный период в этом дивизионе</p>
       </div>`;
-    const allMatchesForFeatures = computeCachedDivisionMatches();
-    const baselinesForFeatures = computeMarketBaselines(allMatchesForFeatures);
-    renderFeatureTables(dayMatches, new Map(), baselinesForFeatures, new Map());
+    if (state.view === 'features') {
+      const allMatchesForFeatures = computeCachedDivisionMatches();
+      const baselinesForFeatures = computeMarketBaselines(allMatchesForFeatures);
+      renderFeatureTables(dayMatches, new Map(), baselinesForFeatures, new Map());
+    }
     return;
   }
 
@@ -3220,7 +3370,7 @@ function renderMatchesNow() {
     if (m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
     analyses.set(m.id, analyzeMatchForBetting(m, allMatches, baselines));
   }
-  renderFeatureTables(dayMatches, analyses, baselines, forms);
+  if (state.view === 'features') renderFeatureTables(dayMatches, analyses, baselines, forms);
 
   if (!filtered.length) {
     els.matches.innerHTML = `
@@ -3234,6 +3384,9 @@ function renderMatchesNow() {
     return;
   }
 
+  const totalFiltered = filtered.length;
+  const matchLimit = Math.max(MATCH_BATCH, state.matchVisibleLimit || MATCH_BATCH);
+  const visibleMatches = filtered.slice(0, matchLimit);
   const existing = new Map();
   for (const el of [...els.matches.children]) {
     if (el.classList && el.classList.contains('match') && el.dataset.matchId) existing.set(el.dataset.matchId, el);
@@ -3241,7 +3394,7 @@ function renderMatchesNow() {
   }
   const keep = new Set();
   let prevEl = null;
-  for (const m of filtered) {
+  for (const m of visibleMatches) {
     let card = existing.get(String(m.id));
     if (!card) {
       card = document.createElement('article');
@@ -3375,10 +3528,53 @@ function renderMatchesNow() {
   for (const el of [...els.matches.children]) {
     if (el.classList && el.classList.contains('match') && !keep.has(el)) el.remove();
   }
+  if (matchesSentinelObserver) { matchesSentinelObserver.disconnect(); matchesSentinelObserver = null; }
+  if (visibleMatches.length < totalFiltered) {
+    const pagination = document.createElement('div');
+    pagination.className = 'pagination-bar';
+    pagination.id = 'matches-pagination';
+    const remaining = totalFiltered - visibleMatches.length;
+    pagination.innerHTML = `<span class="pagination-note">Показано ${visibleMatches.length} из ${totalFiltered}</span><button type="button" class="btn" id="matches-more-btn">Показать ещё ${Math.min(MATCH_BATCH, remaining)}</button><span id="matches-more-sentinel" class="pagination-sentinel" aria-hidden="true"></span>`;
+    els.matches.appendChild(pagination);
+    const moreBtn = pagination.querySelector('#matches-more-btn');
+    if (moreBtn) moreBtn.addEventListener('click', () => {
+      state.matchVisibleLimit = (state.matchVisibleLimit || MATCH_BATCH) + MATCH_BATCH;
+      renderMatches();
+    });
+    const sentinel = pagination.querySelector('#matches-more-sentinel');
+    if (sentinel && typeof IntersectionObserver !== 'undefined') {
+      matchesSentinelObserver = new IntersectionObserver((entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (matchesSentinelObserver) { matchesSentinelObserver.disconnect(); matchesSentinelObserver = null; }
+        state.matchVisibleLimit = (state.matchVisibleLimit || MATCH_BATCH) + MATCH_BATCH;
+        if (state.view === 'matches') renderMatches();
+      }, { rootMargin: '320px 0px' });
+      matchesSentinelObserver.observe(sentinel);
+    }
+  }
 }
 
 function renderMatches() {
   lockPageScroll(renderMatchesNow);
+}
+
+let lastMatchLazyCheckAt = 0;
+function checkMatchLazyLoad() {
+  if (state.view !== 'matches') return;
+  const sentinel = document.getElementById('matches-more-sentinel');
+  if (!sentinel) return;
+  const rect = sentinel.getBoundingClientRect();
+  const viewport = window.innerHeight || document.documentElement.clientHeight || 0;
+  if (rect.top <= viewport + 320) {
+    state.matchVisibleLimit = (state.matchVisibleLimit || MATCH_BATCH) + MATCH_BATCH;
+    renderMatches();
+  }
+}
+function onLazyMatchScroll() {
+  const now = performance.now();
+  if (now - lastMatchLazyCheckAt < 100) return;
+  lastMatchLazyCheckAt = now;
+  checkMatchLazyLoad();
 }
 
 function renderSignals() {
@@ -3397,7 +3593,12 @@ function renderSignals() {
     els.signalsList.innerHTML = `<div class="empty-note"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 18V9m5 9V5m5 13v-7m5 7V8" stroke-linecap="round"/></svg><p>Нет активных сигналов. Проверьте ближайшие матчи или обновите данные.</p></div>`;
     return;
   }
-  els.signalsList.innerHTML = signals.slice(0, 60).map(({ m, t, live }) => `
+  const signalsLimit = Math.max(SIGNALS_BATCH, state.signalsVisibleLimit || SIGNALS_BATCH);
+  const visibleSignals = signals.slice(0, signalsLimit);
+  const signalsMore = signals.length > visibleSignals.length
+    ? `<div class="pagination-bar"><span class="pagination-note">Показано ${visibleSignals.length} из ${signals.length}</span><button class="btn" id="signals-more-btn" type="button">Показать ещё ${Math.min(SIGNALS_BATCH, signals.length - visibleSignals.length)}</button></div>`
+    : '';
+  els.signalsList.innerHTML = visibleSignals.map(({ m, t, live }) => `
     <article class="feature-card signal-card tone-${t.tone}" data-match-id="${escapeAttr(m.id)}">
       <div class="signal-head">
         <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>
@@ -3412,7 +3613,12 @@ function renderSignals() {
         <span>Перевес <b class="${t.edge.pp >= 0 ? 'plus' : 'minus'}">${t.edge.pp >= 0 ? '+' : ''}${t.edge.pp.toFixed(1)} п.п.</b></span>
         <span>EV <b class="${t.edge.ev >= 0 ? 'plus' : 'minus'}">${t.edge.ev >= 0 ? '+' : ''}${t.edge.ev.toFixed(1)}%</b></span>
       </div>
-    </article>`).join('');
+    </article>`).join('') + signalsMore;
+  const signalsMoreBtn = document.getElementById('signals-more-btn');
+  if (signalsMoreBtn) signalsMoreBtn.addEventListener('click', () => {
+    state.signalsVisibleLimit = (state.signalsVisibleLimit || SIGNALS_BATCH) + SIGNALS_BATCH;
+    renderSignals();
+  });
 }
 
 /* Граница голов первого тайма: сколько первых чипов — это 1-й тайм.
@@ -3634,6 +3840,7 @@ async function loadList(silent = false) {
       const matchesWithDay = matches.map((m) => ({ ...m, day: m.day || state.date }));
       state.divisions.set(div.key, { division: div, matches: matchesWithDay });
     }
+    if (!keepExisting) state.dataVersion += 1;
     if (keepExisting) listOk = true;
   } catch (err) {
     // список не дошёл — показываем старую информацию, не чистим данные
@@ -3782,6 +3989,7 @@ function applyMatchData(m, data) {
     away: (teams.away && teams.away.logo) || null,
   };
   m.loaded = true;
+  state.dataVersion += 1;
   evaluateWallet();
 }
 
@@ -4041,6 +4249,8 @@ function init() {
   bindFilters();
   bindTeamClicks();
   bindSnapshotPanel();
+  window.addEventListener('scroll', onLazyMatchScroll, { passive: true });
+  window.addEventListener('resize', onLazyMatchScroll, { passive: true });
   if (els.featureTables) {
     els.featureTables.addEventListener('click', (ev) => {
       const periodBtn = ev.target && ev.target.closest ? ev.target.closest('[data-feature-period]') : null;
@@ -4050,6 +4260,14 @@ function init() {
           state.featurePeriod = next;
           renderMatches();
         }
+        return;
+      }
+      const moreBtn = ev.target && ev.target.closest ? ev.target.closest('[data-feature-more]') : null;
+      if (moreBtn) {
+        const card = moreBtn.closest('.feature-card[data-feature-key]');
+        state.featureOpenKey = card ? card.dataset.featureKey : null;
+        state.featureVisibleLimit = (state.featureVisibleLimit || FEATURE_BATCH) + FEATURE_BATCH;
+        renderMatches();
         return;
       }
       const row = ev.target && ev.target.closest ? ev.target.closest('tr[data-match-id]') : null;

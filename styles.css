@@ -1000,6 +1000,20 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 
 .wallet-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 14px 0 6px;
+  width: 100%;
+}
+.pagination-compact { padding: 8px 0 4px; justify-content: space-between; }
+.pagination-note { font-size: 0.72rem; color: var(--text-dim); }
+.pagination-bar .btn { padding: 6px 12px; font-size: 0.78rem; }
+.pagination-sentinel { width: 1px; height: 1px; flex: none; }
+
 .wallet-auto {
   display: flex;
   align-items: center;
@@ -1595,6 +1609,17 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 .feature-loss-line.is-win b { color: var(--text); }
 .feature-streak-when { color: var(--amber); font-weight: 700; white-space: nowrap; }
 .feature-streak-runs { color: var(--text-dim); white-space: nowrap; }
+.feature-more-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 2px 2px;
+  font-size: 0.68rem;
+  color: var(--text-dim);
+}
+.feature-more-row .btn { padding: 5px 10px; font-size: 0.72rem; }
 .feature-streak-list { margin: -2px 0 8px; }
 .feature-streak-list summary { cursor: pointer; font-size: 0.64rem; font-weight: 700; color: var(--text-dim); padding: 3px 0; }
 .feature-streak-list summary:hover { color: var(--accent); }

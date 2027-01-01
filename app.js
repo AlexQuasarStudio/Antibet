@@ -10,8 +10,10 @@ const CONFIG = {
   divisions: [
     { key: 'a', name: 'Дивизион A', short: 'A' },
     { key: 'b', name: 'Дивизион B', short: 'B' },
+    { key: 'c', name: 'Дивизион C', short: 'C' },
     { key: 'd', name: 'Дивизион D', short: 'D' },
     { key: 'e', name: 'Дивизион E', short: 'E' },
+    { key: 'f', name: 'Дивизион F', short: 'F' },
   ],
   pollMs: 10_000,            // быстрый тик live-обновления
   listPollTicks: 2,          // полный перечень (и проверка старта новых матчей) — раз в 20 с
@@ -254,8 +256,8 @@ async function fetchDivisions(date) {
   const snap = await fetch(`data/snapshot-${date}.json`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (!snap || !snap.matches) throw new Error(`данных для ${date} нет`);
   const out = {};
-  for (const key of ['a', 'b', 'd', 'e']) {
-    out[key] = Array.isArray(snap.matches[key]) ? snap.matches[key] : [];
+  for (const div of CONFIG.divisions) {
+    out[div.key] = Array.isArray(snap.matches[div.key]) ? snap.matches[div.key] : [];
   }
   out._meta = {
     snapshot: true,
@@ -2483,7 +2485,7 @@ async function syncMissedFootballDays() {
       const res = await fetch(`/api/divisions?date=${encodeURIComponent(day)}&sport=football`, { cache: 'no-store' });
       if (res.ok) {
         const data = await res.json();
-        if (data && ['a','b','d','e'].some((k) => Array.isArray(data[k]))) feed = data;
+        if (data && ['a','b','c','d','e','f'].some((k) => Array.isArray(data[k]))) feed = data;
       }
     } catch { /* ignore */ }
     if (!feed) {
@@ -2492,7 +2494,8 @@ async function syncMissedFootballDays() {
     }
     if (!feed) break;
     let changed = false;
-    for (const key of ['a', 'b', 'd', 'e']) {
+    for (const div of CONFIG.divisions) {
+      const key = div.key;
       const arr = Array.isArray(feed[key]) ? feed[key] : [];
       for (const raw of arr) {
         const { home, away } = parseTitle(raw.title || '');

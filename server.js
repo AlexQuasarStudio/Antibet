@@ -21,8 +21,10 @@ const ROOT = __dirname;
 const DIVISIONS = {
   a: { id: 143, name: 'Дивизион A' },
   b: { id: 753, name: 'Дивизион B' },
+  c: { id: 1556, name: 'Дивизион C' },
   d: { id: 6997, name: 'Дивизион D' },
   e: { id: 6998, name: 'Дивизион E' },
+  f: { id: 6999, name: 'Дивизион F' },
   rhl_c1: { id: 106934, name: 'RHL Центр 1' },
   rhl_c2: { id: 106935, name: 'RHL Центр 2' },
   rhl_c3: { id: 106936, name: 'RHL Центр 3' },

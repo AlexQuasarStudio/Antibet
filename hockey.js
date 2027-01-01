@@ -1086,7 +1086,7 @@
     const footballView = document.getElementById('football-view');
     if (footballView) footballView.hidden = hockey;
     if (el.view) el.view.hidden = !hockey;
-    if (el.brandSub) el.brandSub.textContent = hockey ? 'Хоккей RHL · 7 дивизионов' : '5×5 BudnesLiga · A · B · D · E';
+    if (el.brandSub) el.brandSub.textContent = hockey ? 'Хоккей RHL · 7 дивизионов' : '5×5 BudnesLiga · A · B · C · D · E · F';
     if (hockey) bootHockey();
   }
 

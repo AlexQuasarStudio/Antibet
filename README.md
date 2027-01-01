@@ -8,8 +8,10 @@
 |---|---|
 | A (Division A) | 143 |
 | B (Division B) | 753 |
+| C (Division C) | 1556 |
 | D (Division D) | 6997 |
 | E (Division E) | 6998 |
+| F (Division F) | 6999 |
 
 ## Как работает
 

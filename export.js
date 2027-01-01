@@ -10,6 +10,8 @@
   const FOOTBALL_HISTORY = 'data/history.json';
   const HOCKEY_HISTORY = 'data/hockey-history.json';
   const BETBOOM_MODEL = 'data/betboom-model.json';
+  const FOOTBALL_DIVISIONS = ['a', 'b', 'c', 'd', 'e', 'f'];
+  const HOCKEY_DIVISIONS = ['rhl_c1', 'rhl_c2', 'rhl_c3', 'rhl_w1', 'rhl_w2', 'rhl_e1', 'rhl_e2'];
   const FOOTBALL_EXTRA_KEY = 'antibet_football_extra_v1';
   const HOCKEY_EXTRA_KEY = 'antibet_hockey_extra_v2';
   const btn = document.getElementById('export-btn');
@@ -257,14 +259,15 @@
       'Целевая модель: GPT-6.3 Astra.',
       '',
       'КОНТЕКСТ ДАННЫХ:',
-      `- В экспорте два вида спорта: футбол 5×5 BudnesLiga (дивизионы a, b, d, e; ${ctx.football} матчей) и хоккей RHL (7 дивизионов; ${ctx.hockey} матчей).`,
+      `- В экспорте два вида спорта: футбол 5×5 BudnesLiga (6 дивизионов A–F; ${ctx.football} матчей) и хоккей RHL (7 дивизионов; ${ctx.hockey} матчей).`,
       '- ИСТОЧНИК ДАННЫХ: BigSports.ru — API api.bigsports.ru (mass_media и match/info), страницы матчей bigsports.ru. Данные собраны Antibet и запечены в data/history.json (футбол) и data/hockey-history.json (хоккей); свежие завершённые матчи могут быть добавлены клиентом в блоки extra.',
-      '- 5×5 BudnesLiga — это виртуальный футбол 5×5 (не реальный большой футбол): 4 дивизиона A, B, D, E; два тайма; команды и составы виртуальные/любительские. В экспорте есть история за доступный сезон 2026-07-01 — 2026-12-31 (10 995 матчей); январь–июнь 2026 в источнике отсутствуют. У части матчей загружены goals/events, у остальных — только счёт и разбивка по таймам.',
+      `- 5×5 BudnesLiga — это виртуальный футбол 5×5 (не реальный большой футбол): 6 дивизионов A, B, C, D, E, F; два тайма; команды и составы виртуальные/любительские. В экспорте есть история за доступный сезон 2026-07-01 — 2027-01-01 (${ctx.football} матчей); январь–июнь 2026 в источнике отсутствуют. У части матчей загружены goals/events, у остальных — только счёт и разбивка по таймам.`,
       '- RHL — это виртуальный хоккей (не реальный КХЛ/НХЛ): 7 дивизионов — Центр 1/2/3, Запад 1/2, Восток 1/2; три периода. История за 2026-01-02 — 2026-12-31 (18 340 матчей). Счёт в источнике итоговый; в RHL встречаются серии буллитов — не путай буллиты с голами основного времени; period_score есть там, где он доступен.',
       '- Для хоккея у матчей с загруженными деталями есть goals[] с минутой, номером периода, командой и счётом после шайбы. В aggregates/summaries есть goal_stats: coverage загруженных деталей, первый гол (доля хозяев/гостей, средняя минута, доля первых голов в первые 5 минут), лидерство после 1-го периода, отыгрыши после 1-го периода и распределение шайб по периодам. Если данных по шайбам нет, не выдумывай их и учитывай coverage как ограничение.',
       '- Это виртуальные турниры BigSports с виртуальными командами и расписанием. Не переноси закономерности из этих лиг на реальный спорт и реальные чемпионаты.',
       '- Основная история лежит в data.football.matches и data.hockey.matches: id, division, day, home, away, home_score, away_score, period_score, time, status, goals[] и events[] (если загружены).',
       '- Для футбола period_score может содержать два тайма, для хоккея — три периода; если поле пустое или события отсутствуют, не выдумывай значения.',
+      '- Лимиты БК на одну ставку в 5×5 BudnesLiga: A/B/C — около 20 000 ₽, D/E/F — около 10 000 ₽; учитывай их при оценке исполнимого объёма, прибыли и EV.',
       '- Готовые агрегаты уже посчитаны в aggregates: по периодам day/week/month/all_time и по дивизионам, включая средние тоталы, исходы, no_draw, btts и over/under проценты. Используй их для быстрой проверки, но проверяй и по сырым матчам.',
       '- blocks summaries — общие сводки; coverage — сколько матчей запечено и сколько добавлено клиентом.',
       '- В Antibet есть отдельная вкладка «Сигналы» (блок signals в экспорте): она показывает модельные сигналы по предстоящим и live-матчам, сравнивает вероятность модели с исторической частотой и сортирует по EV. Экспресс по особенностям из двух дивизионов тоже является отдельным сигналом в этой ленте (две ноги, суммарные P/fair/кэф/перевес/EV). Ставки автоматически не ставятся.',
@@ -293,7 +296,7 @@
       version: '1.0',
       target_model: 'GPT-6.3 Astra',
       language: 'ru',
-      context: 'Antibet: данные BigSports.ru по виртуальным лигам — футбол 5×5 BudnesLiga (4 дивизиона) и хоккей RHL (7 дивизионов); запечённые истории, агрегаты по периодам и дивизионам.',
+      context: 'Antibet: данные BigSports.ru по виртуальным лигам — футбол 5×5 BudnesLiga (6 дивизионов A–F) и хоккей RHL (7 дивизионов); запечённые истории, агрегаты по периодам и дивизионам.',
       task: 'Найти максимум особенностей, аномалий и выигрышных стратегий; отдельно проанализировать вкладку «Сигналы»; проверить устойчивость и подготовить правила для реализации.',
       betboom_status: 'filled: empirical_model_reconstructed_v1 (data/betboom-model.json)',
       full_prompt: lines.join('\n'),
@@ -320,17 +323,22 @@
         site: 'https://alexquasarstudio.github.io/Antibet/',
         data_source: 'bigsports.ru',
         api: 'https://api.bigsports.ru/api/mass_media/ и https://bigsports.ru/matchvnew/assets/api/',
-        note: 'Виртуальные лиги BigSports: футбол 5×5 BudnesLiga (4 дивизиона, 2 тайма) и хоккей RHL (7 дивизионов, 3 периода). Это не реальные спортивные лиги; данные — история завершённых матчей.',
-        coverage: { football: '2026-07-01 — 2026-12-31', hockey: '2026-01-02 — 2026-12-31' },
+        note: 'Виртуальные лиги BigSports: футбол 5×5 BudnesLiga (6 дивизионов A–F, 2 тайма) и хоккей RHL (7 дивизионов, 3 периода). Это не реальные спортивные лиги; данные — история завершённых матчей.',
+        coverage: { football: '2026-07-01 — 2027-01-01', hockey: '2026-01-02 — 2026-12-31' },
       },
       data_schema: {
         matches: 'id, division, day (YYYY-MM-DD), home, away, home_score, away_score, period_score, time, status, goals[], events[] (если загружены)',
-        football_divisions: { a: '5×5 Дивизион A', b: '5×5 Дивизион B', d: '5×5 Дивизион D', e: '5×5 Дивизион E' },
+        football_divisions: { a: '5×5 Дивизион A', b: '5×5 Дивизион B', c: '5×5 Дивизион C', d: '5×5 Дивизион D', e: '5×5 Дивизион E', f: '5×5 Дивизион F' },
         hockey_divisions: { rhl_c1: 'RHL Центр 1', rhl_c2: 'RHL Центр 2', rhl_c3: 'RHL Центр 3', rhl_w1: 'RHL Запад 1', rhl_w2: 'RHL Запад 2', rhl_e1: 'RHL Восток 1', rhl_e2: 'RHL Восток 2' },
       },
       coverage: {
-        football: { baked_matches: fbBase.length, extra_client_matches: fb.extraCount, total_matches: fb.matches.length, note: 'Доступный сезон 2026: 01.07–31.12.2026; январь–июнь матчей в источнике нет.' },
+        football: { baked_matches: fbBase.length, extra_client_matches: fb.extraCount, total_matches: fb.matches.length, note: 'Доступный сезон: 01.07.2026–01.01.2027; дивизионы A–F.' },
         hockey: { baked_matches: hkBase.length, extra_client_matches: hk.extraCount, total_matches: hk.matches.length, note: 'История RHL за 2026 год.' },
+      },
+      bookmaker_limits: {
+        football_divisions: { a: 20000, b: 20000, c: 20000, d: 10000, e: 10000, f: 10000 },
+        currency: 'RUB',
+        note: 'Ориентировочный максимум ставки на одну ставку: A/B/C ~20 000 ₽, D/E/F ~10 000 ₽.',
       },
       betboom_odds_model: betboomModel || {
         status: 'model_file_unavailable',
@@ -381,8 +389,8 @@
       aggregates: {
         generated_for: 'GPT-6.3 Astra',
         note: 'Готовые агрегаты: не нужно пересчитывать проценты и средние — значения уже посчитаны по периодам и дивизионам.',
-        football: buildAggregates(fb.matches, 'football', ['a', 'b', 'd', 'e']),
-        hockey: buildAggregates(hk.matches, 'hockey', ['rhl_c1', 'rhl_c2', 'rhl_c3', 'rhl_w1', 'rhl_w2', 'rhl_e1', 'rhl_e2']),
+        football: buildAggregates(fb.matches, 'football', FOOTBALL_DIVISIONS),
+        hockey: buildAggregates(hk.matches, 'hockey', HOCKEY_DIVISIONS),
       },
       summaries: {
         football: summarize(fb.matches, 'football'),
@@ -390,7 +398,7 @@
       },
       data: {
         football: {
-          divisions: ['a', 'b', 'd', 'e'],
+          divisions: FOOTBALL_DIVISIONS,
           matches: fb.matches.map(describeMatch),
         },
         hockey: {

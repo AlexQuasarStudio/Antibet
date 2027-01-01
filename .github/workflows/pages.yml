@@ -60,6 +60,7 @@ jobs:
           cp data/snapshot-${{ steps.date.outputs.date }}.json site/data/
           cp data/history.json site/data/ 2>/dev/null || true
           cp data/hockey-history.json site/data/ 2>/dev/null || true
+          cp data/betboom-model.json site/data/ 2>/dev/null || true
           echo "Копия статики:" && ls -la site/
 
       - name: Upload Pages artifact

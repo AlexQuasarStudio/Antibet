@@ -26,18 +26,50 @@
     } catch { return []; }
   }
 
+  function matchDetailScore(m) {
+    if (!m) return -1;
+    const goals = Array.isArray(m.goals) ? m.goals.length : 0;
+    const events = Array.isArray(m.events) ? m.events.length : 0;
+    return (m.loaded === true ? 1000000 : 0) + goals * 1000 + events;
+  }
+
   function mergeMatches(base, extra) {
     const map = new Map();
     for (const m of (Array.isArray(base) ? base : [])) {
       if (m && m.id != null) map.set(m.id, m);
     }
     let extraCount = 0;
-    for (const m of extra) {
-      if (!m || m.id == null || map.has(m.id)) continue;
-      map.set(m.id, m);
-      extraCount += 1;
+    for (const m of (Array.isArray(extra) ? extra : [])) {
+      if (!m || m.id == null) continue;
+      const cur = map.get(m.id);
+      if (!cur) {
+        map.set(m.id, m);
+        extraCount += 1;
+      } else if (matchDetailScore(m) > matchDetailScore(cur)) {
+        // Локально догруженные детали важнее старой записи истории без голов/событий.
+        map.set(m.id, { ...cur, ...m });
+        extraCount += 1;
+      }
     }
     return { matches: [...map.values()], extraCount };
+  }
+
+  function detailCoverage(matches) {
+    const list = (Array.isArray(matches) ? matches : []).filter(Boolean);
+    const goals = list.reduce((sum, m) => sum + (Array.isArray(m.goals) ? m.goals.length : 0), 0);
+    const events = list.reduce((sum, m) => sum + (Array.isArray(m.events) ? m.events.length : 0), 0);
+    const detailed = list.filter((m) => m.loaded === true || (Array.isArray(m.goals) && m.goals.length) || (Array.isArray(m.events) && m.events.length)).length;
+    const withGoals = list.filter((m) => Array.isArray(m.goals) && m.goals.length).length;
+    const withEvents = list.filter((m) => Array.isArray(m.events) && m.events.length).length;
+    return {
+      matches: list.length,
+      detailed_matches: detailed,
+      matches_with_goals: withGoals,
+      matches_with_events: withEvents,
+      goals_total: goals,
+      events_total: events,
+      detailed_pct: list.length ? ratioPct(detailed, list.length) : null,
+    };
   }
 
   function pct(v) { return Math.round(v * 1000) / 10; }
@@ -234,6 +266,7 @@
       period_score: m.periodScore || null,
       time: m.timeText || null, status: m.status || 'finished',
       goal_count: Array.isArray(m.goals) ? m.goals.length : 0,
+      details_loaded: m.loaded === true || (Array.isArray(m.goals) && m.goals.length > 0) || (Array.isArray(m.events) && m.events.length > 0),
     };
     if (Array.isArray(m.goals) && m.goals.length) {
       out.goals = m.goals.map((g) => ({
@@ -311,8 +344,18 @@
     ]);
     const fbBase = Array.isArray(fbRaw) ? fbRaw : (fbRaw && Array.isArray(fbRaw.matches) ? fbRaw.matches : []);
     const hkBase = Array.isArray(hkRaw) ? hkRaw : (hkRaw && Array.isArray(hkRaw.matches) ? hkRaw.matches : []);
-    const fb = mergeMatches(fbBase, readExtra(FOOTBALL_EXTRA_KEY));
-    const hk = mergeMatches(hkBase, readExtra(HOCKEY_EXTRA_KEY));
+    const currentFb = typeof window.antibetExportCurrentMatches === 'function'
+      ? (window.antibetExportCurrentMatches() || [])
+      : [];
+    const currentHk = typeof window.antibetExportCurrentHockeyMatches === 'function'
+      ? (window.antibetExportCurrentHockeyMatches() || [])
+      : [];
+    const fbExtra = mergeMatches(fbBase, readExtra(FOOTBALL_EXTRA_KEY));
+    const fbCurrent = mergeMatches(fbExtra.matches, currentFb);
+    const hkExtra = mergeMatches(hkBase, readExtra(HOCKEY_EXTRA_KEY));
+    const hkCurrent = mergeMatches(hkExtra.matches, currentHk);
+    const fb = { matches: fbCurrent.matches, extraCount: fbExtra.extraCount, currentCount: fbCurrent.extraCount };
+    const hk = { matches: hkCurrent.matches, extraCount: hkExtra.extraCount, currentCount: hkCurrent.extraCount };
     const generatedAt = new Date().toISOString();
     return {
       schema: 'antibet-llm-export/v1',
@@ -327,13 +370,27 @@
         coverage: { football: '2026-07-01 — 2027-01-01', hockey: '2026-01-02 — 2026-12-31' },
       },
       data_schema: {
-        matches: 'id, division, day (YYYY-MM-DD), home, away, home_score, away_score, period_score, time, status, goals[], events[] (если загружены)',
+        matches: 'id, division, day (YYYY-MM-DD), home, away, home_score, away_score, period_score, time, status, details_loaded, goal_count, goals[], events[] (если загружены)',
         football_divisions: { a: '5×5 Дивизион A', b: '5×5 Дивизион B', c: '5×5 Дивизион C', d: '5×5 Дивизион D', e: '5×5 Дивизион E', f: '5×5 Дивизион F' },
         hockey_divisions: { rhl_c1: 'RHL Центр 1', rhl_c2: 'RHL Центр 2', rhl_c3: 'RHL Центр 3', rhl_w1: 'RHL Запад 1', rhl_w2: 'RHL Запад 2', rhl_e1: 'RHL Восток 1', rhl_e2: 'RHL Восток 2' },
       },
       coverage: {
-        football: { baked_matches: fbBase.length, extra_client_matches: fb.extraCount, total_matches: fb.matches.length, note: 'Доступный сезон: 01.07.2026–01.01.2027; дивизионы A–F.' },
-        hockey: { baked_matches: hkBase.length, extra_client_matches: hk.extraCount, total_matches: hk.matches.length, note: 'История RHL за 2026 год.' },
+        football: {
+          baked_matches: fbBase.length,
+          extra_client_matches: fb.extraCount,
+          current_client_matches: fb.currentCount,
+          total_matches: fb.matches.length,
+          details: detailCoverage(fb.matches),
+          note: 'Доступный сезон: 01.07.2026–01.01.2027; дивизионы A–F. Включает запечённую историю, локально добранные детали и текущие матчи, если они есть в интерфейсе.',
+        },
+        hockey: {
+          baked_matches: hkBase.length,
+          extra_client_matches: hk.extraCount,
+          current_client_matches: hk.currentCount,
+          total_matches: hk.matches.length,
+          details: detailCoverage(hk.matches),
+          note: 'История RHL за 2026 год; включает запечённую историю, локально добранные матчи и текущий день, если он открыт.',
+        },
       },
       bookmaker_limits: {
         football_divisions: { a: 20000, b: 20000, c: 20000, d: 10000, e: 10000, f: 10000 },

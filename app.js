@@ -1145,22 +1145,120 @@ function clockToMinutes(str) {
   return Number(m[1]) * 60 + Number(m[2]) + Number(m[3] || 0) / 60;
 }
 
-function matchLiveElapsed(m) {
-  let start = null;
-  for (const e of (m.events || [])) {
-    if (e && e.event_id === 23) {
-      start = clockToMinutes((e.params && e.params.timeevent) || e.timeevent);
-      if (start != null) break;
+function eventTimeMinutes(e) {
+  if (!e) return null;
+  return clockToMinutes((e.params && e.params.timeevent) || e.timeevent);
+}
+
+/* Игровые минуты приходят как MM:SS (например, 03:07 или 13:56),
+   в отличие от настенных меток времени HH:MM:SS. */
+function matchMinuteToMinutes(v) {
+  const m = String(v || '').match(/(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  return Number(m[1]) + Number(m[2]) / 60;
+}
+
+function alignClockMinutes(t, ref) {
+  if (t == null || ref == null) return t;
+  let x = t;
+  while (x - ref < -12 * 60) x += 24 * 60;
+  while (x - ref > 12 * 60) x -= 24 * 60;
+  return x;
+}
+
+function medianNumber(list) {
+  const arr = list.filter((v) => v != null && Number.isFinite(v)).sort((a, b) => a - b);
+  if (!arr.length) return null;
+  const mid = Math.floor(arr.length / 2);
+  return arr.length % 2 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2;
+}
+
+/* Привязки игрового времени: начало тайма + минуты голов.
+   Событие 23 «Начало матча» приходит раньше старта тайма (в среднем на ~30 с),
+   поэтому использовать его как старт часов нельзя. */
+function matchClockAnchors(m) {
+  const events = Array.isArray(m && m.events) ? m.events : [];
+  let matchStart = null, first = null, second = null, endFirst = null;
+  for (const e of events) {
+    if (!e) continue;
+    const t = eventTimeMinutes(e);
+    if (t == null) continue;
+    const name = String(e.e_name || (e.params && e.params.name) || '');
+    if (e.event_id === 23 && matchStart == null) matchStart = t;
+    if (e.event_id === 26 && /конец тайма\s*1/i.test(name) && endFirst == null) endFirst = t;
+    if (e.event_id === 24) {
+      if (/тайма\s*1/i.test(name) && first == null) first = t;
+      else if (/тайма\s*2/i.test(name) && second == null) second = t;
+      else if (first == null) first = t;
+      else if (second == null && t !== first) second = t;
     }
   }
-  if (start == null && m.timeText) start = clockToMinutes(m.timeText);
-  if (start == null) return null;
+  const fallback = clockToMinutes(m && m.timeText);
+  const ref = first != null ? first : (matchStart != null ? matchStart : (fallback != null ? fallback : 0));
+  const start1Raw = first != null ? alignClockMinutes(first, ref) : null;
+  const start2Raw = second != null ? alignClockMinutes(second, ref) : null;
+  const endFirstAligned = endFirst != null ? alignClockMinutes(endFirst, ref) : null;
+  const matchStartAligned = matchStart != null ? alignClockMinutes(matchStart, ref) : null;
+  const candidates1 = [];
+  const candidates2 = [];
+  if (start1Raw != null) candidates1.push(start1Raw);
+  if (start2Raw != null) candidates2.push(start2Raw);
+  for (const e of events) {
+    if (!e || e.event_id !== 13) continue;
+    const minute = matchMinuteToMinutes(e.params && e.params.minutes);
+    const wt = eventTimeMinutes(e);
+    if (minute == null || wt == null) continue;
+    const wa = alignClockMinutes(wt, ref);
+    const isSecond = start2Raw != null ? wa >= start2Raw - 1 : minute >= HALF_MINUTES;
+    if (isSecond) candidates2.push(wa - (minute - HALF_MINUTES));
+    else candidates1.push(wa - minute);
+  }
+  return {
+    matchStart: matchStartAligned,
+    start1: candidates1.length ? medianNumber(candidates1) : null,
+    start2: candidates2.length ? medianNumber(candidates2) : null,
+    end1: endFirstAligned,
+  };
+}
+
+function matchLiveElapsed(m) {
+  const anchors = matchClockAnchors(m);
   const p = moscowParts();
-  let now = Number(p.hour) * 60 + Number(p.minute) + Number(p.second) / 60;
-  let elapsed = now - start;
-  if (elapsed < -12 * 60) elapsed += 24 * 60;
-  if (elapsed < 0) elapsed = 0;
+  const nowRaw = Number(p.hour) * 60 + Number(p.minute) + Number(p.second) / 60;
+  if (anchors.start2 != null) {
+    const now2 = alignClockMinutes(nowRaw, anchors.start2);
+    if (now2 >= anchors.start2) {
+      return Math.max(0, Math.min(MATCH_MINUTES, HALF_MINUTES + (now2 - anchors.start2)));
+    }
+  }
+  const start1 = anchors.start1;
+  if (start1 != null) {
+    const now1 = alignClockMinutes(nowRaw, start1);
+    if (now1 < start1) return 0;
+    return Math.max(0, Math.min(HALF_MINUTES, now1 - start1));
+  }
+  const start = anchors.matchStart != null ? anchors.matchStart : (m && m.timeText ? clockToMinutes(m.timeText) : null);
+  if (start == null) return null;
+  const now = alignClockMinutes(nowRaw, start);
+  const elapsed = now - start;
+  if (elapsed < 0) return 0;
   return Math.max(0, Math.min(MATCH_MINUTES, elapsed));
+}
+
+function matchLiveHalfLabel(m, elapsed) {
+  if (elapsed == null) return null;
+  if (elapsed < HALF_MINUTES) return '1-й тайм';
+  const anchors = matchClockAnchors(m);
+  const p = moscowParts();
+  const nowRaw = Number(p.hour) * 60 + Number(p.minute) + Number(p.second) / 60;
+  if (anchors.start2 != null) {
+    const now2 = alignClockMinutes(nowRaw, anchors.start2);
+    if (now2 < anchors.start2) return 'перерыв';
+  } else if (anchors.end1 != null) {
+    const now1 = alignClockMinutes(nowRaw, anchors.end1);
+    if (now1 >= anchors.end1) return 'перерыв';
+  }
+  return '2-й тайм';
 }
 
 function liveProjection(m, baseModel) {
@@ -3009,6 +3107,25 @@ function walletClockText(elapsed) {
   return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
 }
 
+function liveMatchClockText(m) {
+  const elapsed = matchLiveElapsed(m);
+  if (elapsed == null) return 'время —';
+  return `${matchLiveHalfLabel(m, elapsed) || '—'} · ${walletClockText(elapsed)}`;
+}
+
+function updateMatchLiveClocks() {
+  const nodes = document.querySelectorAll('.match-live-clock[data-live-match-id]');
+  if (!nodes.length) return;
+  let byId = null;
+  for (const node of nodes) {
+    if (!byId) byId = new Map(collectAllMatches().map((m) => [String(m.id), m]));
+    const m = byId.get(node.dataset.liveMatchId);
+    if (!m || m.status !== 'live') continue;
+    const text = liveMatchClockText(m);
+    if (node.textContent !== text) node.textContent = text;
+  }
+}
+
 function walletMatchInfoHtml(m) {
   if (!m) return '';
   const splits = periodSplits(m);
@@ -3018,7 +3135,7 @@ function walletMatchInfoHtml(m) {
   const periods = periodText ? `<span class="wml-periods">Таймы: ${periodText}</span>` : '';
   if (m.status === 'live') {
     const elapsed = matchLiveElapsed(m);
-    const half = elapsed != null && elapsed >= HALF_MINUTES ? '2-й тайм' : '1-й тайм';
+    const half = matchLiveHalfLabel(m, elapsed) || '—';
     const clock = elapsed != null ? walletClockText(elapsed) : '—';
     return `<span class="wml-status live">LIVE</span><span class="wml-half">${half}</span><span class="wml-clock">${clock}</span><span class="wml-teams">${teams}</span>${periods}`;
   }
@@ -3691,10 +3808,14 @@ function renderMatchesNow() {
         ? `<span class="tm35-badge" title="Модель: вероятность 1Т ТМ 3.5 — ${Math.round(analysis.pUnder35h1 * 100)}% (порог 70%)">ТМ 3.5 в 1Т · ${Math.round(analysis.pUnder35h1 * 100)}%</span>`
         : '';
 
+    const liveClock = m.status === 'live'
+      ? `<span class="match-live-clock" data-live-match-id="${escapeAttr(m.id)}" title="Игровое время матча">${escapeHtml(liveMatchClockText(m))}</span>`
+      : '';
     const head = `
       <div class="match-head">
         <span class="match-time-label">${escapeHtml((state.matchPeriod !== 'day' && m.day ? `${m.day.slice(8, 10)}.${m.day.slice(5, 7)} · ` : '') + (m.timeText || '—'))}</span>
         ${statusBadge}
+        ${liveClock}
         ${tm35Badge}
         ${nextBadge}
         ${firstGoalBadge}
@@ -3821,7 +3942,7 @@ function renderSignals() {
     <article class="feature-card signal-card tone-${t.tone}" data-match-id="${escapeAttr(m.id)}">
       <div class="signal-head">
         <span class="match-time-label">${escapeHtml(m.timeText || '—')}</span>
-        ${live ? '<span class="match-status live">LIVE</span>' : '<span class="match-status scheduled">Предстоит</span>'}
+        ${live ? `<span class="match-live-clock" data-live-match-id="${escapeAttr(m.id)}" title="Игровое время матча">${escapeHtml(liveMatchClockText(m))}</span><span class="match-status live">LIVE</span>` : '<span class="match-status scheduled">Предстоит</span>'}
         <span class="signal-label">${escapeHtml(t.label)}</span>
       </div>
       <div class="signal-teams">${escapeHtml(m.home)} — ${escapeHtml(m.away)}</div>
@@ -4392,6 +4513,7 @@ function timeNow() {
 function tickClock() {
   const p = moscowParts();
   els.clock.textContent = `${p.hour}:${p.minute}:${p.second}`;
+  updateMatchLiveClocks();
 }
 
 /* ---------- Авто-обновление ---------- */
@@ -4686,5 +4808,26 @@ function init() {
     if (topbar) new ResizeObserver(syncTopbarOffset).observe(topbar);
   }
 }
+
+window.antibetExportCurrentMatches = () => {
+  try {
+    const result = [];
+    const seen = new Set();
+    const add = (m) => {
+      if (m && m.id != null && !seen.has(m.id)) {
+        seen.add(m.id);
+        result.push(m);
+      }
+    };
+    for (const m of collectAllMatches()) add(m);
+    for (const cached of state.dateCache.values()) {
+      if (!cached || !cached.divisions) continue;
+      for (const entry of cached.divisions.values()) {
+        for (const m of (entry && entry.matches) || []) add(m);
+      }
+    }
+    return result;
+  } catch { return []; }
+};
 
 init();

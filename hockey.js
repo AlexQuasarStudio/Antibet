@@ -1149,4 +1149,22 @@
   if (document.readyState !== 'loading') {
     el.sportTabs.forEach((b) => b.addEventListener('click', () => setSport(b.dataset.sport)));
   }
+
+  window.antibetExportCurrentHockeyMatches = () => {
+    try {
+      const result = [];
+      const seen = new Set();
+      if (state.day) {
+        for (const arr of state.day.values()) {
+          for (const m of arr || []) {
+            if (m && m.id != null && !seen.has(m.id)) {
+              seen.add(m.id);
+              result.push(m);
+            }
+          }
+        }
+      }
+      return result;
+    } catch { return []; }
+  };
 })();

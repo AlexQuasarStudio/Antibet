@@ -40,7 +40,7 @@ jobs:
             snapshot-${{ steps.date.outputs.date }}
 
       - name: Restore committed team history
-        run: git checkout -- data/history.json
+        run: git checkout -- data/history.json data/hockey-history.json data/betboom-model.json
 
       - name: Build snapshot (only new/changed matches)
         run: |

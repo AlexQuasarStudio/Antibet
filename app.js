@@ -1288,6 +1288,26 @@ function featureStats(rows, panel) {
   };
 }
 
+function featureMaxLossStreak(rows, panel) {
+  const eligible = (rows || []).filter(panel.eligible || (() => true));
+  eligible.sort((a, b) => {
+    const dayA = String(a.day || ''), dayB = String(b.day || '');
+    if (dayA !== dayB) return dayA.localeCompare(dayB);
+    const timeA = String((a.m && a.m.timeText) || ''), timeB = String((b.m && b.m.timeText) || '');
+    if (timeA !== timeB) return timeA.localeCompare(timeB);
+    return ((a.m && a.m.id) || 0) - ((b.m && b.m.id) || 0);
+  });
+  let current = 0, max = 0;
+  for (const r of eligible) {
+    if (panel.pass(r)) current = 0;
+    else {
+      current += 1;
+      if (current > max) max = current;
+    }
+  }
+  return max;
+}
+
 function featureChartSvg(points, panel) {
   const W = 224, H = 54, pad = 4;
   const n = points.length || 1;
@@ -1515,11 +1535,14 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     if (!stat.passed && !stat.eligible) return '';
     const pct = stat.rate == null ? '—' : `${Math.round(stat.rate * 100)}%`;
     const countText = `${stat.passed} из ${stat.eligible}${stat.eligible !== stat.total ? ` · всего ${stat.total}` : ''}`;
+    const lossStreak = featureMaxLossStreak(rows, panel);
     const header = `<div class="feature-card-head"><h3 title="${escapeAttr(panel.desc)}">${panel.title}</h3><span class="feature-rate">${pct} · ${countText}</span></div>`;
+    const lossLine = `<div class="feature-loss-line" title="Максимальная серия подряд, когда особенность не выполнялась за выбранный период">Макс. серия поражений подряд: <b>${lossStreak}</b></div>`;
     if (period === 'day') {
       return `
         <div class="feature-card tone-${panel.tone}">
           ${header}
+          ${lossLine}
           <table class="feature-table feature-table-actual">
             <thead><tr><th>Матч</th><th>Факт</th><th>Счёт</th><th>Статус</th></tr></thead>
             <tbody>
@@ -1540,6 +1563,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     return `
       <div class="feature-card tone-${panel.tone} feature-card-period">
         ${header}
+        ${lossLine}
         <div class="feature-card-desc">${escapeHtml(panel.desc)}</div>
         <div class="feature-chart-wrap">
           ${featureChartSvg(points, panel)}
@@ -1614,6 +1638,18 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     .map((m) => featureRowFromMatch(m, m.day || state.date));
   const densityHtml = goalDensitySectionHtml(finishedRows, period);
   const timeDensityHtml = goalTimeDensitySectionHtml(finishedRows, period);
+  const allFeatureRows = [];
+  const seenFeatureIds = new Set();
+  const addFeatureRow = (m) => {
+    if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) return;
+    if (m.division && m.division !== state.activeDivision) return;
+    if (seenFeatureIds.has(m.id)) return;
+    seenFeatureIds.add(m.id);
+    allFeatureRows.push(featureRowFromMatch(m, m.day || state.date));
+  };
+  for (const m of (state.historyMatches || [])) addFeatureRow(m);
+  for (const m of matches) addFeatureRow(m);
+  const featureDefsByKey = new Map(featurePanelDefs().map((p) => [p.key, p]));
   const firstWin = (r) => firstScorerWinProbability(r.m, forms, baselines);
   const panels = [
     { key: 'h1u35', market: 'total_h1', line: 3.5, pick: 'under', title: '1-й тайм ≤ 3 голов', sub: 'ТМ 3.5 в 1-м тайме', metric: (r) => r.a.pUnder35h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda1.toFixed(1)} гола за 1-й тайм`, min: 0.55, tone: 'calm' },
@@ -1630,9 +1666,15 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     const rows = rowsFor(panel);
     if (!rows.length) return '';
     const baseProb = baselinePickProb(panel.market, panel.line, panel.pick, baselines);
+    const histPanel = featureDefsByKey.get(panel.key);
+    const lossStreak = histPanel ? featureMaxLossStreak(allFeatureRows, histPanel) : null;
+    const lossLine = lossStreak != null
+      ? `<div class="feature-loss-line" title="Максимальная серия подряд, когда особенность не выполнялась за всё время">Макс. серия поражений подряд: <b>${lossStreak}</b></div>`
+      : '';
     return `
       <div class="feature-card tone-${panel.tone}">
         <div class="feature-card-head"><h3>${panel.title}</h3><span>${panel.sub}</span></div>
+        ${lossLine}
         <table class="feature-table">
           <thead><tr><th>Матч</th><th title="P — вероятность по модели, в процентах">P, %</th><th title="Кэф* — оценка с маржой BetBoom (1.80 на равновероятные исходы); fair = 1/P">Кэф*</th><th title="Перевес = P модели − средняя частота рынка по дивизиону, п.п.">Перевес</th></tr></thead>
           <tbody>

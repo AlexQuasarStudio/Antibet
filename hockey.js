@@ -824,7 +824,7 @@
     const src = logoUrl(m && m.logos ? m.logos[side] : null);
     const fallback = logoFallback(name);
     if (!src) return fallback;
-    return `<img src="${escapeAttr(src)}" alt="" loading="lazy" onload="if(this.nextElementSibling)this.nextElementSibling.hidden=true" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.hidden=false">${fallback}`;
+    return `<img src="${escapeAttr(src)}" alt="" loading="lazy" onload="this.classList.add('logo-loaded');if(this.nextElementSibling)this.nextElementSibling.hidden=true" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.hidden=false">${fallback}`;
   }
   function goalsHtml(m) {
     const goals = Array.isArray(m.goals) ? m.goals.filter((g) => g) : [];

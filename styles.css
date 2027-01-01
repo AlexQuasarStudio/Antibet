@@ -483,8 +483,11 @@ body {
   border-radius: 9px;
   object-fit: contain;
   flex-shrink: 0;
-  background: rgba(255, 255, 255, 0.05);
+  background: transparent;
+  opacity: 0;
+  transition: opacity 0.16s ease;
 }
+.team img.logo-loaded { opacity: 1; }
 .team-logo-fallback {
   display: inline-flex;
   align-items: center;
@@ -872,9 +875,14 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
   height: 44px;
   border-radius: 12px;
   object-fit: contain;
-  background: rgba(255, 255, 255, 0.05);
+  background: transparent;
   flex-shrink: 0;
 }
+.team-card-head .team-logo {
+  opacity: 0;
+  transition: opacity 0.16s ease;
+}
+.team-card-head .team-logo.logo-loaded { opacity: 1; }
 .team-card-head .team-logo-fallback {
   background: hsl(var(--logo-hue, 210), 55%, 28%);
   font-size: 0.9rem;

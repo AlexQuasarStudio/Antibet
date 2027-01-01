@@ -3698,13 +3698,13 @@ function teamLogoBadgeHtml(name, value) {
   const url = logoUrl(value);
   const fallback = teamLogoFallbackHtml(name, 'team-card-logo-fallback');
   if (!url) return fallback;
-  return `<img class="team-logo" src="${escapeAttr(url)}" alt="" loading="lazy" onload="if(this.nextElementSibling)this.nextElementSibling.hidden=true" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.hidden=false">${fallback}`;
+  return `<img class="team-logo" src="${escapeAttr(url)}" alt="" loading="lazy" onload="this.classList.add('logo-loaded');if(this.nextElementSibling)this.nextElementSibling.hidden=true" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.hidden=false">${fallback}`;
 }
 
 function teamLogo(m, side) {
   const url = logoUrl(m && m.logos ? m.logos[side] : null);
   if (url) {
-    return `<img src="${escapeAttr(url)}" alt="" loading="lazy" onerror="this.style.display='none'">`;
+    return `<img src="${escapeAttr(url)}" alt="" loading="lazy" onload="this.classList.add('logo-loaded')" onerror="this.style.display='none'">`;
   }
   return '';
 }
@@ -3772,11 +3772,13 @@ function setTeamButton(btn, side, m, name, isWinner) {
       img.alt = '';
       img.loading = 'lazy';
       img.addEventListener('load', () => {
+        img.classList.add('logo-loaded');
         const fb = btn.querySelector('.team-logo-fallback');
         if (fb) fb.hidden = true;
       });
       img.addEventListener('error', () => {
         img.style.display = 'none';
+        img.classList.remove('logo-loaded');
         const fb = btn.querySelector('.team-logo-fallback');
         if (fb) fb.hidden = false;
       });
@@ -3784,9 +3786,11 @@ function setTeamButton(btn, side, m, name, isWinner) {
     }
     fallback.hidden = false;
     if (img.getAttribute('src') !== url) {
+      img.classList.remove('logo-loaded');
       img.style.display = '';
       img.setAttribute('src', url);
     } else if (img.complete && img.naturalWidth > 0) {
+      img.classList.add('logo-loaded');
       fallback.hidden = true;
     }
   } else {

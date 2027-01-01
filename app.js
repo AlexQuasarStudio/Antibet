@@ -1707,17 +1707,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     .map((m) => featureRowFromMatch(m, m.day || state.date));
   const densityHtml = goalDensitySectionHtml(finishedRows, period);
   const timeDensityHtml = goalTimeDensitySectionHtml(finishedRows, period);
-  const allFeatureRows = [];
-  const seenFeatureIds = new Set();
-  const addFeatureRow = (m) => {
-    if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null) return;
-    if (m.division && m.division !== state.activeDivision) return;
-    if (seenFeatureIds.has(m.id)) return;
-    seenFeatureIds.add(m.id);
-    allFeatureRows.push(featureRowFromMatch(m, m.day || state.date));
-  };
-  for (const m of (state.historyMatches || [])) addFeatureRow(m);
-  for (const m of matches) addFeatureRow(m);
+  const allFeatureRows = finishedRows;
   const featureDefsByKey = new Map(featurePanelDefs().map((p) => [p.key, p]));
   const firstWin = (r) => firstScorerWinProbability(r.m, forms, baselines);
   const panels = [
@@ -1741,7 +1731,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     const lossInfo = histPanel ? featureMaxLossStreak(allFeatureRows, histPanel) : null;
     const lossRange = lossInfo ? featureStreakRangeText(lossInfo) : '';
     const lossLine = lossInfo != null
-      ? `<div class="feature-loss-line${lossInfo.max >= 3 ? ' is-long' : ''}" title="Максимальная серия подряд, когда особенность не выполнялась за всё время; дата — последний такой ряд">Макс. серия поражений подряд: <b>${lossInfo.max}</b>${lossRange ? ` · <span class="feature-streak-when">${escapeHtml(lossRange)}</span>` : ''} · <span class="feature-streak-runs">серий ≥3: <b>${lossInfo.runs3}</b></span></div>`
+      ? `<div class="feature-loss-line${lossInfo.max >= 3 ? ' is-long' : ''}" title="Максимальная серия подряд, когда особенность не выполнялась за выбранный период; дата — последний такой ряд">Макс. серия поражений подряд: <b>${lossInfo.max}</b>${lossRange ? ` · <span class="feature-streak-when">${escapeHtml(lossRange)}</span>` : ''} · <span class="feature-streak-runs">серий ≥3: <b>${lossInfo.runs3}</b></span></div>`
       : '';
     const streakListHtml = lossInfo ? featureStreakListHtml(lossInfo) : '';
     return `

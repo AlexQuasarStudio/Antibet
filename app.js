@@ -2971,7 +2971,9 @@ function renderMatchesNow() {
         </svg>
         <p>Нет матчей за выбранный период в этом дивизионе</p>
       </div>`;
-    setFeatureTablesEmpty('Нет матчей за выбранный день в этом дивизионе.');
+    const allMatchesForFeatures = computeCachedDivisionMatches();
+    const baselinesForFeatures = computeMarketBaselines(allMatchesForFeatures);
+    renderFeatureTables(dayMatches, new Map(), baselinesForFeatures, new Map());
     return;
   }
 

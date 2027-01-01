@@ -994,6 +994,40 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 .wallet-form select { flex: 1; min-width: 130px; }
 .wallet-form input[type="number"] { width: 92px; }
 .wallet-form .btn { cursor: pointer; }
+
+.wallet-match-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 9px;
+  margin: 0 0 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--text-dim);
+}
+.wallet-match-live:empty { display: none; }
+.wml-status {
+  font-size: 0.58rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+}
+.wml-status.live { color: #fecaca; border-color: rgba(248, 113, 113, 0.42); background: var(--live-soft); }
+.wml-status.finished { color: var(--text-dim); background: rgba(255, 255, 255, 0.045); }
+.wml-status.scheduled { color: var(--amber); border-color: rgba(251, 191, 36, 0.3); background: rgba(251, 191, 36, 0.08); }
+.wml-half { color: var(--text-dim); }
+.wml-clock { color: var(--live); font-weight: 800; font-variant-numeric: tabular-nums; }
+.wml-status.scheduled + .wml-clock { color: var(--text); }
+.wml-teams { color: var(--text); font-weight: 650; }
+.wml-score { color: var(--text); font-weight: 850; font-size: 0.84rem; white-space: nowrap; }
+.wml-periods { flex-basis: 100%; color: var(--text-faint); font-size: 0.66rem; }
 .market-list {
   display: flex;
   flex-direction: column;

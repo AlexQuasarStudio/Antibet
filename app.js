@@ -3001,7 +3001,35 @@ function renderForecast(todayMatches, allMatches) {
   `;
 }
 
+let walletLiveClockTimer = null;
+
+function walletClockText(elapsed) {
+  if (elapsed == null) return '—';
+  const total = Math.max(0, Math.floor(elapsed * 60));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function walletMatchInfoHtml(m) {
+  if (!m) return '';
+  const splits = periodSplits(m);
+  const periodText = splits.slice(0, 2).map((p, i) => `${i === 0 ? '1Т' : '2Т'} ${p[0]}-${p[1]}`).join(' · ');
+  const score = m.homeScore != null && m.awayScore != null ? `${m.homeScore} : ${m.awayScore}` : '— : —';
+  const teams = `${escapeHtml(m.home || 'Хозяева')} <span class="wml-score">${score}</span> ${escapeHtml(m.away || 'Гости')}`;
+  const periods = periodText ? `<span class="wml-periods">Таймы: ${periodText}</span>` : '';
+  if (m.status === 'live') {
+    const elapsed = matchLiveElapsed(m);
+    const half = elapsed != null && elapsed >= HALF_MINUTES ? '2-й тайм' : '1-й тайм';
+    const clock = elapsed != null ? walletClockText(elapsed) : '—';
+    return `<span class="wml-status live">LIVE</span><span class="wml-half">${half}</span><span class="wml-clock">${clock}</span><span class="wml-teams">${teams}</span>${periods}`;
+  }
+  if (m.status === 'finished') {
+    return `<span class="wml-status finished">Завершён</span><span class="wml-teams">${teams}</span>${periods}`;
+  }
+  return `<span class="wml-status scheduled">Предстоит</span><span class="wml-clock">${escapeHtml(m.timeText || '—')}</span><span class="wml-teams">${teams}</span>${periods}`;
+}
+
 function renderWallet(matches, allMatches) {
+  if (walletLiveClockTimer) { clearInterval(walletLiveClockTimer); walletLiveClockTimer = null; }
   const w = state.wallet;
   const scheduled = matches.filter((m) => m.status === 'scheduled' || m.status === 'live');
   const wins = w.bets.filter((b) => b.status === 'won').length;
@@ -3042,6 +3070,7 @@ function renderWallet(matches, allMatches) {
     </div>
     <div class="wallet-form">
       <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
+      <div class="wallet-match-live" id="wallet-match-live"></div>
       <div class="wallet-line-note">Тотал матча · тотал 1-го и 2-го тайма · исходы таймов · обе забьют · индивидуальные тоталы · Кэф* = 1/P/1.111 (маржа BetBoom: 1.80 на 50/50), под ним перевес к среднему (п.п.)<span id="wallet-live-note"></span></div>
       <div class="market-list" id="wallet-odds" aria-label="Линия ставок"></div>
       <div class="wallet-stake-row">
@@ -3076,6 +3105,24 @@ function renderWallet(matches, allMatches) {
   const renderOdds = () => {
     const m = selectedMatch();
     selected = null;
+    const infoEl = document.getElementById('wallet-match-live');
+    const updateMatchInfo = () => {
+      const cur = selectedMatch();
+      if (infoEl) infoEl.innerHTML = walletMatchInfoHtml(cur);
+      if (walletLiveClockTimer) { clearInterval(walletLiveClockTimer); walletLiveClockTimer = null; }
+      if (cur && cur.status === 'live') {
+        walletLiveClockTimer = setInterval(() => {
+          const now = selectedMatch();
+          if (!now || now.status !== 'live') {
+            clearInterval(walletLiveClockTimer);
+            walletLiveClockTimer = null;
+            return;
+          }
+          if (infoEl) infoEl.innerHTML = walletMatchInfoHtml(now);
+        }, 1000);
+      }
+    };
+    updateMatchInfo();
     const liveNote = document.getElementById('wallet-live-note');
     if (liveNote) liveNote.textContent = m && m.status === 'live' ? ' · LIVE: кэфы пересчитываются по текущему счёту и времени' : '';
     if (!m) { oddsBox.innerHTML = ''; updatePayout(); return; }

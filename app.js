@@ -306,16 +306,28 @@ function formatTime(dateStr) {
 
 const WALLET_KEY = 'antibet_wallet_v1';
 const WALLET_START = 10_000;
+const AUTO_STAKE = 100;
+
+function normalizeWallet(wallet) {
+  const w = wallet && typeof wallet === 'object' ? wallet : {};
+  const auto = w.auto && typeof w.auto === 'object' ? w.auto : {};
+  return {
+    balance: typeof w.balance === 'number' ? w.balance : WALLET_START,
+    bets: Array.isArray(w.bets) ? w.bets : [],
+    auto: {
+      enabled: auto.enabled !== false,
+      stake: Number(auto.stake) >= 10 ? Math.round(Number(auto.stake)) : AUTO_STAKE,
+    },
+  };
+}
 
 function loadWallet() {
   try {
     const raw = localStorage.getItem(WALLET_KEY);
-    if (!raw) return { balance: WALLET_START, bets: [] };
-    const parsed = JSON.parse(raw);
-    if (typeof parsed.balance !== 'number' || !Array.isArray(parsed.bets)) return { balance: WALLET_START, bets: [] };
-    return parsed;
+    if (!raw) return normalizeWallet(null);
+    return normalizeWallet(JSON.parse(raw));
   } catch {
-    return { balance: WALLET_START, bets: [] };
+    return normalizeWallet(null);
   }
 }
 
@@ -324,7 +336,8 @@ function saveWallet() {
 }
 
 function walletReset() {
-  state.wallet = { balance: WALLET_START, bets: [] };
+  const auto = state.wallet && state.wallet.auto ? state.wallet.auto : null;
+  state.wallet = normalizeWallet({ balance: WALLET_START, bets: [], auto });
   saveWallet();
   renderReport();
 }
@@ -792,6 +805,58 @@ function buildGoalMarkets(model, homeName, awayName, baselines) {
     }
   }
   return markets;
+}
+
+function signalAutoKey(matchId, market, line, pick) {
+  return `${matchId}:${market}:${line == null ? '' : line}:${pick == null ? '' : pick}`;
+}
+
+function collectSignalsForDivision(divKey) {
+  const entry = state.divisions.get(divKey);
+  const matches = entry ? entry.matches : [];
+  const allMatches = collectDivisionMatchesAllDates(divKey);
+  const baselines = computeMarketBaselines(allMatches);
+  const out = [];
+  for (const m of matches) {
+    if (!m || m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
+    const a = analyzeMatchForBetting(m, allMatches, baselines);
+    for (const t of (a.candidates || [])) {
+      if (!t || !t.edge || !(t.edge.ev > 0) || !(t.prob > 0) || !(t.prob < 1)) continue;
+      out.push({ m, t, live: m.status === 'live', division: divKey });
+    }
+  }
+  return out;
+}
+
+function autoPlaceSignalBets() {
+  const w = state.wallet;
+  if (!w || !w.auto || !w.auto.enabled || state.date !== moscowDateInputValue()) return 0;
+  const stake = Number(w.auto.stake) >= 10 ? Math.round(Number(w.auto.stake)) : AUTO_STAKE;
+  const signals = [];
+  for (const div of CONFIG.divisions) signals.push(...collectSignalsForDivision(div.key));
+  signals.sort((a, b) => (b.t.edge.ev - a.t.edge.ev) || (b.t.edge.pp - a.t.edge.pp));
+  const existing = new Set(w.bets.filter((b) => b && b.matchId != null && b.market).map((b) => signalAutoKey(b.matchId, b.market, b.line, b.pick ?? b.outcome)));
+  const placed = [];
+  for (const { m, t, division } of signals) {
+    const key = signalAutoKey(m.id, t.market, t.line, t.pick);
+    if (existing.has(key)) continue;
+    if (w.balance < stake) break;
+    let id = Date.now() + placed.length;
+    while (w.bets.some((b) => String(b.id) === String(id))) id += 1;
+    w.balance -= stake;
+    w.bets.push({
+      id, matchId: m.id, division, home: m.home, away: m.away,
+      market: t.market, line: t.line ?? null, pick: t.pick,
+      outcome: t.market === '1x2' ? t.pick : undefined,
+      stake, odds: t.odds, status: 'pending', payout: 0,
+      auto: true, signalKey: key, signalLabel: t.label,
+      edgeEv: t.edge.ev, edgePp: t.edge.pp, createdAt: Date.now(),
+    });
+    existing.add(key);
+    placed.push(w.bets[w.bets.length - 1]);
+  }
+  if (placed.length) saveWallet();
+  return placed.length;
 }
 
 function evaluateWallet() {
@@ -2331,10 +2396,12 @@ async function loadHistoryData() {
     for (const m of extra) if (m && m.id && !known.has(m.id) && m.homeScore != null && m.awayScore != null) { known.add(m.id); merged.push(footballHistoryRow({ ...m, source: 'extra' })); }
     state.historyMatches = merged;
     state.historyLoaded = true;
+    autoPlaceSignalBets();
     renderMatches();
     renderSummary();
     if (state.view === 'report') renderReport();
     await syncMissedFootballDays();
+    autoPlaceSignalBets();
     renderMatches();
     if (state.view === 'report') renderReport();
   } catch { /* истории нет — работаем на текущих данных */ }
@@ -2657,13 +2724,23 @@ function renderWallet(matches, allMatches) {
     : `<option value="">нет предстоящих матчей</option>`;
 
   const recentBet = state.lastPlacedBet && Date.now() - state.lastPlacedBet.at < 2700 ? state.lastPlacedBet : null;
+  const auto = w.auto || { enabled: false, stake: AUTO_STAKE };
+  const autoBets = w.bets.filter((b) => b.auto);
+  const autoPending = autoBets.filter((b) => b.status === 'pending').length;
   els.walletBox.innerHTML = `
     <h3>${svgWallet()}Виртуальные деньги · линия как у BetBoom (виртуальная)</h3>
     <div class="wallet-balance${recentBet ? ' placed' : ''}">
       <b>${w.balance.toLocaleString('ru-RU')} ₽</b>
-      <span>виртуальные · ${wins} выигрыша · ${losses} проигрыш · ${pending} в ожидании</span>
+      <span>виртуальные · ${wins} выигрыша · ${losses} проигрыш · ${pending} в ожидании${autoBets.length ? ` · авто ${autoBets.length}` : ''}</span>
     </div>
     ${recentBet ? `<div class="wallet-bet-confirm" role="status"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5 12.5l4.2 4.2L19 7" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Ставка ${recentBet.stake} ₽ принята · ${escapeHtml(recentBet.label || 'рынок выбран')}</span></div>` : ''}
+    <div class="wallet-auto${auto.enabled ? ' enabled' : ''}">
+      <div class="wallet-auto-info">
+        <b>Автоставки по сигналам</b>
+        <span>${auto.enabled ? `включены · ${auto.stake} ₽ на сигнал · EV > 0 · без повторов${autoPending ? ` · ${autoPending} в ожидании` : ''}` : 'выключены — новые сигналы не ставятся автоматически'}</span>
+      </div>
+      <button class="btn${auto.enabled ? '' : ' primary'}" id="wallet-auto-toggle" type="button" aria-pressed="${auto.enabled ? 'true' : 'false'}">${auto.enabled ? 'Выключить' : 'Включить'}</button>
+    </div>
     <div class="wallet-form">
       <select id="wallet-match" aria-label="Матч для ставки">${options}</select>
       <div class="wallet-line-note">Тотал матча · тотал 1-го и 2-го тайма · исходы таймов · обе забьют · индивидуальные тоталы · Кэф* = 1/P/1.111 (маржа BetBoom: 1.80 на 50/50), под ним перевес к среднему (п.п.)</div>
@@ -2786,6 +2863,16 @@ function renderWallet(matches, allMatches) {
       }, 2800);
     });
   }
+  const autoToggle = document.getElementById('wallet-auto-toggle');
+  if (autoToggle) {
+    autoToggle.addEventListener('click', () => {
+      w.auto = w.auto || { enabled: false, stake: AUTO_STAKE };
+      w.auto.enabled = !w.auto.enabled;
+      saveWallet();
+      if (w.auto.enabled) autoPlaceSignalBets();
+      renderReport();
+    });
+  }
   const resetBtn = document.getElementById('wallet-reset');
   if (resetBtn) {
     resetBtn.addEventListener('click', () => {
@@ -2873,17 +2960,19 @@ function renderHistory() {
 
   const rows = history.map((b) => {
     const m = collectAllMatches().find((x) => x.id === b.matchId)
-      || computeCachedDivisionMatches().find((x) => x.id === b.matchId);
+      || computeCachedDivisionMatches().find((x) => x.id === b.matchId)
+      || (b.home && b.away ? { home: b.home, away: b.away } : null);
     const mLabel = m ? `${escapeHtml(m.home)} vs ${escapeHtml(m.away)}` : `матч #${b.matchId}`;
     const outcomeLabel = describeBet(b, m);
     const statusText = b.status === 'won' ? 'выигрыш' : b.status === 'lost' ? 'проигрыш' : 'ожидание';
     const statusClass = b.status === 'won' ? 'won' : b.status === 'lost' ? 'lost' : 'pending';
     const payout = b.status === 'won' ? `+${Math.round(b.payout - b.stake)} ₽` : b.status === 'lost' ? `−${b.stake} ₽` : '—';
     const oddsBit = b.odds ? ` · ${b.odds.toFixed(2)}` : '';
+    const autoBit = b.auto ? '<span class="bet-auto-badge" title="Автоматическая ставка по сигналу">авто</span>' : '';
     const isNew = state.lastPlacedBet && state.lastPlacedBet.id === b.id && Date.now() - state.lastPlacedBet.at < 2700;
     return `
       <div class="bet-row${isNew ? ' bet-row-new' : ''}" data-bet-id="${b.id}">
-        <span class="bet-main">${mLabel} · ${escapeHtml(outcomeLabel)}${oddsBit}</span>
+        <span class="bet-main">${autoBit}${mLabel} · ${escapeHtml(outcomeLabel)}${oddsBit}</span>
         <span class="bet-stake">${b.stake} ₽</span>
         <span class="bet-result ${statusClass}">${statusText} ${payout}</span>
       </div>`;
@@ -2891,7 +2980,7 @@ function renderHistory() {
 
   els.historyBox.innerHTML = `
     <h3>${svg}История ставок</h3>
-    <div class="wallet-history">${rows || '<div style="color:var(--text-dim);font-size:.82rem">Пока нет ставок. Сделайте первую ставку на предстоящий матч.</div>'}</div>
+    <div class="wallet-history">${rows || '<div style="color:var(--text-dim);font-size:.82rem">Пока нет ставок. Автоставки появятся после первых сигналов.</div>'}</div>
     ${state.wallet.bets.length ? `<div class="history-total"><span>Итого в ставки: <b>${totalStake} ₽</b></span><span>Прибыль: <b style="color:${totalWon - losses >= 0 ? 'var(--accent)' : 'var(--live)'}">${totalWon - losses >= 0 ? '+' : ''}${totalWon - losses} ₽</b></span></div>` : ''}
   `;
 }
@@ -3297,18 +3386,7 @@ function renderSignals() {
   renderExpress();
   const hasExpress = !!state.expressSignal;
   const div = CONFIG.divisions.find((d) => d.key === state.activeDivision);
-  const matches = computeDivisionMatches();
-  const allMatches = computeCachedDivisionMatches();
-  const baselines = computeMarketBaselines(allMatches);
-  const signals = [];
-  for (const m of matches) {
-    if (m.status === 'finished' || m.status === 'pending' || !m.home || !m.away) continue;
-    const a = analyzeMatchForBetting(m, allMatches, baselines);
-    for (const t of (a.candidates || [])) {
-      if (!t || !t.edge || !(t.edge.ev > 0) || !(t.prob > 0) || !(t.prob < 1)) continue;
-      signals.push({ m, t, live: m.status === 'live' });
-    }
-  }
+  const signals = collectSignalsForDivision(state.activeDivision);
   signals.sort((x, y) => (y.t.edge.ev - x.t.edge.ev) || (y.t.edge.pp - x.t.edge.pp));
   const summary = els.signalsSummary;
   const totalSignals = signals.length + (hasExpress ? 1 : 0);
@@ -3443,6 +3521,7 @@ function scheduleRender() {
   renderScheduled = true;
   setTimeout(() => {
     renderScheduled = false;
+    autoPlaceSignalBets();
     renderMatches();
     renderSummary();
     if (state.view === 'report') renderReport();
@@ -3655,6 +3734,7 @@ async function loadAll(opts = {}) {
   if (silent && state.date !== moscowDateInputValue()) return;
   await loadList(silent);
   await loadDetailsInBackground(silent);
+  autoPlaceSignalBets();
   if (!silent) {
     renderTabs();
     renderMatches();
@@ -3886,6 +3966,7 @@ function init() {
 
   // мгновенное восстановление из localStorage — без обращения к сети
   if (hydrateFromCache()) {
+    autoPlaceSignalBets();
     renderTabs();
     renderMatches();
     renderSummary();
@@ -3916,6 +3997,7 @@ function init() {
       state.listLoaded = true;
       state.loading = false;
       state.lastUpdate = new Date();
+      autoPlaceSignalBets();
       renderTabs();
       renderMatches();
       renderSummary();
@@ -3931,6 +4013,7 @@ function init() {
       state.listLoaded = true;
       state.loading = false;
       state.lastUpdate = new Date();
+      autoPlaceSignalBets();
       renderTabs();
       renderMatches();
       renderSummary();

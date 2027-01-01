@@ -1318,13 +1318,15 @@ function featureDailyPoints(rows, days, panel) {
   });
 }
 
-function goalDensityDistribution(values, maxBin) {
-  const counts = Array(maxBin + 2).fill(0);
+function goalDensityDistribution(values, maxBin, includeOverflow = true) {
+  const counts = Array(maxBin + (includeOverflow ? 2 : 1)).fill(0);
   let n = 0, sum = 0;
   for (const value of values) {
     const x = Number(value);
     if (!Number.isFinite(x)) continue;
-    const bin = Math.min(Math.max(0, Math.round(x)), maxBin + 1);
+    const bin = includeOverflow
+      ? Math.min(Math.max(0, Math.round(x)), maxBin + 1)
+      : Math.min(maxBin, Math.max(0, Math.floor(x)));
     counts[bin] += 1;
     n += 1;
     sum += x;
@@ -1332,11 +1334,12 @@ function goalDensityDistribution(values, maxBin) {
   return { counts, n, mean: n ? sum / n : 0, maxBin };
 }
 
-function densityChartHtml({ title, description, values, maxBin, tone, period }) {
-  const dist = goalDensityDistribution(values, maxBin);
+function densityChartHtml({ title, description, values, maxBin, tone, period, labels: customLabels, axisLabels, sampleUnit = 'матчей', itemUnit = 'матчей', metaRight = 'доля матчей с таким числом голов', meanLabel = 'ср.', includeOverflow = true }) {
+  const dist = goalDensityDistribution(values, maxBin, includeOverflow);
   if (!dist.n) return '';
-  const labels = Array.from({ length: maxBin + 1 }, (_, i) => String(i));
-  labels.push(`${maxBin + 1}+`);
+  const labels = customLabels || Array.from({ length: maxBin + 1 }, (_, i) => String(i));
+  if (!customLabels) labels.push(`${maxBin + 1}+`);
+  const axis = axisLabels || labels;
   const n = dist.counts.length;
   const W = 260, H = 64, padX = 4, padTop = 5, padBottom = 3;
   const gap = n > 10 ? 2 : 3;
@@ -1348,7 +1351,7 @@ function densityChartHtml({ title, description, values, maxBin, tone, period }) 
     const h = Math.max(2, Math.round((count / maxCount) * (H - padTop - padBottom)));
     const x = padX + i * (barW + gap);
     const y = H - padBottom - h;
-    const label = `${labels[i]} ${labels[i].endsWith('+') ? 'и больше' : ''}: ${count} матчей (${(share * 100).toFixed(1)}%)`;
+    const label = `${labels[i]} ${labels[i].endsWith('+') ? 'и больше' : ''}: ${count} ${itemUnit} (${(share * 100).toFixed(1)}%)`;
     return `<rect x="${x.toFixed(1)}" y="${y}" width="${barW.toFixed(1)}" height="${h}" rx="${Math.min(2.5, barW / 2).toFixed(1)}" fill="currentColor" opacity="${share >= 0.15 ? '0.92' : share >= 0.08 ? '0.72' : '0.45'}"><title>${escapeHtml(label)}</title></rect>`;
   }).join('');
   const peakCount = Math.max(...dist.counts);
@@ -1356,17 +1359,67 @@ function densityChartHtml({ title, description, values, maxBin, tone, period }) 
   const peakShare = Math.round((peakCount / dist.n) * 100);
   const periodLabel = period === 'day' ? 'за день' : period === 'week' ? 'за 7 дней' : period === 'month' ? 'за 30 дней' : 'за всё время';
   return `<article class="feature-card density-card tone-${tone}">
-    <div class="feature-card-head"><h3>${escapeHtml(title)}</h3><span>${dist.n} матчей · ср. ${dist.mean.toFixed(2)}</span></div>
+    <div class="feature-card-head"><h3>${escapeHtml(title)}</h3><span>${dist.n} ${sampleUnit} · ${meanLabel} ${dist.mean.toFixed(2)}</span></div>
     <div class="feature-card-desc">${escapeHtml(description)} · ${periodLabel}</div>
     <div class="feature-chart-wrap density-chart-wrap">
       <svg class="feature-chart density-chart" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${escapeAttr(`${title}: ${description}`)}">
         <line x1="${padX}" y1="${H - padBottom}" x2="${W - padX}" y2="${H - padBottom}" stroke="currentColor" stroke-opacity="0.16" stroke-width="1"/>
         ${bars}
       </svg>
-      <div class="density-x" style="grid-template-columns:repeat(${n},minmax(0,1fr))">${labels.map((label) => `<span>${escapeHtml(label)}</span>`).join('')}</div>
-      <div class="feature-chart-meta"><span>пик: ${escapeHtml(labels[peakIndex])} · ${peakShare}%</span><span>доля матчей с таким числом голов</span></div>
+      <div class="density-x" style="grid-template-columns:repeat(${n},minmax(0,1fr))">${axis.map((label) => `<span>${escapeHtml(label)}</span>`).join('')}</div>
+      <div class="feature-chart-meta"><span>пик: ${escapeHtml(labels[peakIndex])} · ${peakShare}%</span><span>${escapeHtml(metaRight)}</span></div>
     </div>
   </article>`;
+}
+
+function goalMinuteValue(goal) {
+  const raw = String((goal && goal.minutes) || '').trim();
+  const m = raw.match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return null;
+  const sec = Number(m[1]) * 60 + Number(m[2]);
+  const minute = sec / 60;
+  if (!Number.isFinite(minute) || minute < 0 || minute > 24) return null;
+  return Math.min(23.999, minute);
+}
+
+function goalTimeDensitySectionHtml(rows, period) {
+  const goalMinutes = [];
+  const matchesWithDetails = new Set();
+  for (const r of rows || []) {
+    const m = r && r.m;
+    if (!m || !Array.isArray(m.goals) || !m.goals.length) continue;
+    let added = false;
+    for (const g of m.goals) {
+      const minute = goalMinuteValue(g);
+      if (minute == null) continue;
+      goalMinutes.push(minute);
+      added = true;
+    }
+    if (added) matchesWithDetails.add(m.id);
+  }
+  if (!goalMinutes.length) return '';
+  const minuteIndexes = goalMinutes.map((minute) => Math.floor(minute));
+  const firstHalf = minuteIndexes.filter((minute) => minute < 12);
+  const secondHalf = minuteIndexes.filter((minute) => minute >= 12).map((minute) => minute - 12);
+  const fullLabels = Array.from({ length: 24 }, (_, i) => String(i));
+  const fullAxis = fullLabels.map((label, i) => (i % 3 === 0 || i === 23 ? label : ''));
+  const halfLabels = Array.from({ length: 12 }, (_, i) => String(i));
+  const secondLabels = Array.from({ length: 12 }, (_, i) => String(i + 12));
+  const halfAxis = halfLabels.map((label, i) => (i % 2 === 0 ? label : ''));
+  const secondAxis = secondLabels.map((label, i) => (i % 2 === 0 ? label : ''));
+  const cards = [
+    densityChartHtml({ title: 'Плотность голов по времени · 0–24 мин', description: 'Сколько голов забито на каждой минуте матча 5×5', values: minuteIndexes, maxBin: 23, tone: 'hot', period, labels: fullLabels, axisLabels: fullAxis, sampleUnit: 'голов', itemUnit: 'голов', metaRight: 'доля голов на минуте', meanLabel: 'ср. минута', includeOverflow: false }),
+    densityChartHtml({ title: 'Плотность голов по времени · 1-й тайм', description: 'Голы за первые 12 минут', values: firstHalf, maxBin: 11, tone: 'calm', period, labels: halfLabels, axisLabels: halfAxis, sampleUnit: 'голов', itemUnit: 'голов', metaRight: 'доля голов в 1-м тайме', meanLabel: 'ср. минута', includeOverflow: false }),
+    densityChartHtml({ title: 'Плотность голов по времени · 2-й тайм', description: 'Голы с 12-й по 24-ю минуту', values: secondHalf, maxBin: 11, tone: 'accent', period, labels: secondLabels, axisLabels: secondAxis, sampleUnit: 'голов', itemUnit: 'голов', metaRight: 'доля голов во 2-м тайме', meanLabel: 'ср. минута', includeOverflow: false }),
+  ].filter(Boolean);
+  if (!cards.length) return '';
+  return `<section class="density-section density-time-section" aria-label="Графики плотности голов по времени">
+    <div class="feature-tables-head">
+      <h2>Плотность голов по времени · 24 минуты</h2>
+      <span class="feature-tables-note">${matchesWithDetails.size} матчей с деталями · ${goalMinutes.length} голов · два тайма по 12 минут · наведи на столбец для точного значения</span>
+    </div>
+    <div class="density-grid">${cards.join('')}</div>
+  </section>`;
 }
 
 function goalDensitySectionHtml(rows, period) {
@@ -1456,6 +1509,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
     : (String(b.day).localeCompare(String(a.day)) || String(b.m.timeText || '').localeCompare(String(a.m.timeText || '')) || b.m.id - a.m.id)));
   const panels = featurePanelDefs();
   const densityHtml = goalDensitySectionHtml(rows, period);
+  const timeDensityHtml = goalTimeDensitySectionHtml(rows, period);
   const cards = panels.map((panel) => {
     const stat = featureStats(rows, panel);
     if (!stat.passed && !stat.eligible) return '';
@@ -1534,6 +1588,7 @@ function renderFinishedFeatureTables(matches, periodOverride) {
       <span><i class="legend-dot tone-accent"></i>лидерство после 1Т / обе забьют</span>
     </div>
     ${densityHtml}
+    ${timeDensityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;
   if (els.featureTables._html !== tablesHtml) {
     els.featureTables.innerHTML = tablesHtml;
@@ -1558,6 +1613,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
     .filter((m) => m.status === 'finished' && m.homeScore != null && m.awayScore != null)
     .map((m) => featureRowFromMatch(m, m.day || state.date));
   const densityHtml = goalDensitySectionHtml(finishedRows, period);
+  const timeDensityHtml = goalTimeDensitySectionHtml(finishedRows, period);
   const firstWin = (r) => firstScorerWinProbability(r.m, forms, baselines);
   const panels = [
     { key: 'h1u35', market: 'total_h1', line: 3.5, pick: 'under', title: '1-й тайм ≤ 3 голов', sub: 'ТМ 3.5 в 1-м тайме', metric: (r) => r.a.pUnder35h1, note: (r) => `≈ ${r.a.model.lambda1.toFixed(1)} гола`, noteFull: (r) => `Ожидается ≈ ${r.a.model.lambda1.toFixed(1)} гола за 1-й тайм`, min: 0.55, tone: 'calm' },
@@ -1614,6 +1670,7 @@ function renderFeatureTables(matches, analyses, baselines, forms) {
       <span><i class="legend-dot tone-accent"></i>обе забьют</span>
     </div>
     ${densityHtml}
+    ${timeDensityHtml}
     <div class="feature-grid">${cards.join('')}</div>`;
   if (els.featureTables._html !== tablesHtml) {
     els.featureTables.innerHTML = tablesHtml;

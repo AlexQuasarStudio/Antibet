@@ -141,11 +141,23 @@
     try { localStorage.setItem(EXTRA_KEY, JSON.stringify(state.extra)); } catch { /* ignore */ }
   }
   function compactForStore(m) {
+    const goals = Array.isArray(m.goals) ? m.goals
+      .filter((g) => g)
+      .map((g) => ({
+        minutes: g.minutes || null,
+        team: g.team || null,
+        isHome: g.isHome === true || g.isHome === false ? g.isHome : null,
+        score: g.score || null,
+        clock: g.clock || null,
+        period: g.period ?? null,
+      })) : [];
+    const events = Array.isArray(m.events) ? m.events.slice(0, 100) : [];
     return {
       id: m.id, division: m.division, day: m.day, home: m.home, away: m.away,
       homeScore: m.homeScore, awayScore: m.awayScore, periodScore: m.periodScore || null,
       timeText: m.timeText || null, logos: m.logos || { home: null, away: null },
-      status: 'finished', loaded: false, source: 'extra',
+      status: 'finished', loaded: goals.length > 0 || events.length > 0,
+      goals, events, source: 'extra',
     };
   }
   function flushBake() {
@@ -181,7 +193,9 @@
       state.historyMeta = { generatedAt: fetched.generatedAt || null, days: fetched.days || null, total: list.length };
     }
     state.history = list.filter((m) => m && m.id && m.homeScore != null && m.awayScore != null && m.division).map((m) => ({
-      ...m, status: 'finished', loaded: false, source: 'history',
+      ...m, status: 'finished',
+      loaded: m.loaded === true || !!((Array.isArray(m.goals) && m.goals.length) || (Array.isArray(m.events) && m.events.length)),
+      source: 'history',
     }));
     state.bakedIds = new Set(state.history.map((m) => m.id));
     state.bakedLastDay = state.history.reduce((mx, m) => (!mx || (m.day && m.day > mx) ? m.day : mx), null);
@@ -202,6 +216,13 @@
     }
     return out;
   }
+  function isGoalEvent(e) {
+    return e && (
+      e.event_id === 13
+      || /^Гол$/i.test(String(e.e_name || '').trim())
+      || (e.params && e.params.outlined && /^goal/i.test(String(e.params.outlined.icon || '')))
+    );
+  }
   function periodsFromEvents(events) {
     const periods = [[0, 0], [0, 0], [0, 0]];
     let cur = 0;
@@ -215,7 +236,7 @@
         const sc = e.params.score;
         if (Array.isArray(sc) && sc.length === 2) { cur = 0; sawPeriod = true; }
       }
-      if (e.event_id === 13) {
+      if (isGoalEvent(e)) {
         const idx = Math.max(0, Math.min(2, cur));
         if (e.is_home === true) periods[idx][0] += 1; else periods[idx][1] += 1;
       }
@@ -271,7 +292,8 @@
       ...m,
       timeText: m.timeText || null,
       periodScore: periods.length ? m.periodScore : (m.periodScore || null),
-      loaded: false, status: 'finished', source: m.source || 'history',
+      loaded: m.loaded === true || !!((Array.isArray(m.goals) && m.goals.length) || (Array.isArray(m.events) && m.events.length)),
+      status: 'finished', source: m.source || 'history',
       logos: m.logos || { home: null, away: null },
     };
   }
@@ -392,14 +414,17 @@
       m.periodScore = score.score_period || null;
     }
     m.events = Array.isArray(data.events) ? data.events : [];
-    m.goals = Array.isArray(data.goals) ? data.goals : m.events
-      .filter((e) => e && e.event_id === 13)
+    const parsedGoals = m.events
+      .filter(isGoalEvent)
       .map((e) => ({
         minutes: (e.params && e.params.minutes) || null,
         team: (e.params && e.params.team) || null,
         isHome: e.is_home === true,
         score: (e.params && e.params.outlined && e.params.outlined.score) || null,
+        clock: e.timeevent || null,
+        period: e.period ?? null,
       }));
+    m.goals = Array.isArray(data.goals) && data.goals.length ? data.goals : parsedGoals;
     if (status !== 'scheduled') ensurePeriodScore(m);
     const teams = info.teams || {};
     if (teams.home && teams.home.name) m.home = teams.home.name;
@@ -544,6 +569,13 @@
     { key: 'tm105', tone: 'calm', title: 'ТМ 10.5 в матче', pass: (r) => r.total < 10.5, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 10 голов или меньше' },
     { key: 'notDraw', tone: 'first', title: 'Не ничья', pass: (r) => !r.draw, fact: (r) => r.draw ? 'Ничья' : 'Есть победитель', desc: 'матч заканчивается победой одной из команд' },
     { key: 'homeWin', tone: 'first', title: 'Победа хозяев', pass: (r) => r.homeWin, fact: (r) => `Хозяева: ${r.m.homeScore}`, desc: 'побеждает домашняя команда' },
+    { key: 'firstHome', tone: 'first', title: 'Первый гол — хозяева', pass: (r) => !!(r.firstGoal && r.firstGoal.isHome === true), fact: (r) => r.firstGoal ? `${r.firstGoal.minutes || '—'} · ${r.m.home || r.firstGoal.team || '—'}` : '—', desc: 'в первом голе команды хозяина', requires: 'goals' },
+    { key: 'firstAway', tone: 'first', title: 'Первый гол — гости', pass: (r) => !!(r.firstGoal && r.firstGoal.isHome === false), fact: (r) => r.firstGoal ? `${r.firstGoal.minutes || '—'} · ${r.m.away || r.firstGoal.team || '—'}` : '—', desc: 'в первом голе гостевой команды', requires: 'goals' },
+    { key: 'earlyFirst', tone: 'hot', title: 'Первый гол в первые 5 минут', pass: (r) => !!(r.firstGoal && r.firstGoalMinute != null && r.firstGoalMinute <= 300), fact: (r) => r.firstGoal ? `${r.firstGoal.minutes || '—'}` : '—', desc: 'первый гол в первые 5 минут', requires: 'goals' },
+    { key: 'leaderHomeP1', tone: 'accent', title: 'Хозяева лидируют после первого периода', pass: (r) => !!(r.periods && r.periods[0] && r.periods[0][0] > r.periods[0][1]), fact: (r) => r.periods?.[0] ? `${r.periods[0][0]}:${r.periods[0][1]}` : '—', desc: 'после первого периода впереди дома', requires: 'firstPeriod' },
+    { key: 'leaderAwayP1', tone: 'accent', title: 'Гости лидируют после первого периода', pass: (r) => !!(r.periods && r.periods[0] && r.periods[0][1] > r.periods[0][0]), fact: (r) => r.periods?.[0] ? `${r.periods[0][0]}:${r.periods[0][1]}` : '—', desc: 'после первого периода впереди в гостях', requires: 'firstPeriod' },
+    { key: 'homeComeback', tone: 'hot', title: 'Хозяева отыгрались', pass: (r) => r.homeWin && !!(r.periods && r.periods[0] && r.periods[0][0] < r.periods[0][1]), fact: (r) => r.periods?.[0] ? `${r.periods[0][0]}:${r.periods[0][1]} → ${r.m.homeScore}:${r.m.awayScore}` : '—', desc: 'домашние выигрывают, хотя после первого периода были отстающими', requires: 'firstPeriod' },
+    { key: 'awayComeback', tone: 'hot', title: 'Гости отыгрались', pass: (r) => r.awayWin && !!(r.periods && r.periods[0] && r.periods[0][1] > r.periods[0][0]), fact: (r) => r.periods?.[0] ? `${r.periods[0][0]}:${r.periods[0][1]} → ${r.m.homeScore}:${r.m.awayScore}` : '—', desc: 'гостевые выигрывают, хотя после первого периода были отстающими', requires: 'firstPeriod' },
     { key: 'btts', tone: 'accent', title: 'Обе забьют', pass: (r) => r.btts, fact: () => 'Да', desc: 'обе команды забросили хотя бы по шайбе' },
     { key: 'noBtts', tone: 'accent', title: 'Одна команда не забьёт', pass: (r) => !r.btts, fact: (r) => `Счёт: ${r.m.homeScore}:${r.m.awayScore}`, desc: 'хотя бы одна команда остаётся без шайбы' },
     { key: 'bttsO75', tone: 'hot', title: 'Обе забьют и ТБ 7.5', pass: (r) => r.btts && r.total > 7.5, fact: (r) => `Тотал: ${r.total}`, desc: 'обе забросили, а тотал больше 7.5' },
@@ -557,6 +589,17 @@
 
   function featureRow(m, day) {
     const total = m.homeScore + m.awayScore;
+    const goals = Array.isArray(m.goals) ? m.goals.filter((g) => g) : [];
+    const sortedGoals = [...goals].sort((a, b) => {
+      const ta = minToSec(a.clock || a.minutes); const tb = minToSec(b.clock || b.minutes);
+      if (ta == null && tb == null) return 0;
+      if (ta == null) return 1;
+      if (tb == null) return -1;
+      return ta - tb;
+    });
+    const firstGoal = sortedGoals[0] || null;
+    const firstGoalMinute = firstGoal ? minToSec(firstGoal.minutes || firstGoal.clock) : null;
+    const periods = periodsFromScore(m);
     return {
       m, day: day || m.day,
       total,
@@ -565,12 +608,22 @@
       awayWin: m.awayScore > m.homeScore,
       draw: m.homeScore === m.awayScore,
       diff: Math.abs(m.homeScore - m.awayScore),
-      periods: periodsFromScore(m),
+      periods,
+      goals: sortedGoals,
+      firstGoal,
+      firstGoalMinute,
     };
   }
+  function featureEligible(r, requires) {
+    if (!requires) return true;
+    if (requires === 'goals') return !!r.firstGoal;
+    if (requires === 'firstPeriod') return !!(r.periods && r.periods[0]);
+    return true;
+  }
   function featureRate(rows, f) {
-    const total = rows.length;
-    const passed = rows.filter(f.pass).length;
+    const eligible = rows.filter((r) => featureEligible(r, f.requires));
+    const total = eligible.length;
+    const passed = eligible.filter(f.pass).length;
     return { passed, total, rate: total ? passed / total : null };
   }
   function historyWithDayForActive() {
@@ -628,14 +681,15 @@
       return;
     }
     const cards = FEATURES.map((f) => {
-      const st = featureRate(rows, f);
+      const frows = rows.filter((r) => featureEligible(r, f.requires));
+      const st = featureRate(frows, f);
       if (!st.total) return '';
       const header = `<div class="feature-card-head"><h3 title="${escapeAttr(f.desc)}">${f.title}</h3><span class="feature-rate">${pct(st.rate)} · ${st.passed} из ${st.total}</span></div>`;
       if (period === 'day') {
         return `<div class="feature-card tone-${f.tone}">${header}
           <table class="feature-table feature-table-actual">
             <thead><tr><th>Матч</th><th>Факт</th><th>Счёт</th><th>Статус</th></tr></thead>
-            <tbody>${rows.map((r) => {
+            <tbody>${frows.map((r) => {
               const ok = f.pass(r);
               return `<tr class="${ok ? 'feature-row-pass' : 'feature-row-fail'}" title="${ok ? 'Особенность выполнена' : 'Особенность не выполнена'}">
                 <td class="ft-match"><span class="ft-time">${escapeHtml(r.m.timeText || '—')}</span><span class="ft-teams">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
@@ -645,7 +699,7 @@
           </table></div>`;
       }
       const points = days.map((day) => {
-        const dr = rows.filter((r) => r.day === day);
+        const dr = frows.filter((r) => r.day === day);
         const w = dr.filter(f.pass).length;
         return { day, n: dr.length, w, rate: dr.length ? w / dr.length : null };
       });
@@ -654,10 +708,10 @@
         <div class="feature-chart-wrap">${chartSvg(points, f.title)}
           <div class="feature-chart-meta"><span>${days[0].slice(8, 10)}.${days[0].slice(5, 7)}</span><span>доля по дням</span><span>${days[days.length - 1].slice(8, 10)}.${days[days.length - 1].slice(5, 7)}</span></div>
         </div>
-        <details class="feature-all"><summary>Все матчи · ${rows.length}</summary>
+        <details class="feature-all"><summary>Все матчи · ${frows.length}</summary>
           <div class="feature-all-scroll"><table class="feature-table feature-table-actual">
             <thead><tr><th>Матч</th><th>Факт</th><th>Счёт</th><th>Статус</th></tr></thead>
-            <tbody>${rows.slice(0, 400).map((r) => {
+            <tbody>${frows.slice(0, 400).map((r) => {
               const ok = f.pass(r);
               return `<tr class="${ok ? 'feature-row-pass' : 'feature-row-fail'}">
                 <td class="ft-match"><span class="ft-time">${escapeHtml(`${r.day ? r.day.slice(8, 10) + '.' + r.day.slice(5, 7) : '—'} · ${r.m.timeText || '—'}`)}</span><span class="ft-teams">${escapeHtml(r.m.home)} — ${escapeHtml(r.m.away)}</span></td>
@@ -773,10 +827,27 @@
     return `<img src="${escapeAttr(src)}" alt="" loading="lazy" onload="if(this.nextElementSibling)this.nextElementSibling.hidden=true" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.hidden=false">${fallback}`;
   }
   function goalsHtml(m) {
-    if (m.source === 'history' || m.source === 'extra') return '';
-    if (!m.loaded) return `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
-    if (!m.goals || !m.goals.length) return `<div class="goals-empty">Голов пока нет</div>`;
-    return `<div class="goals-list"><span class="goals-list-label">${m.goals.length} ${m.goals.length === 1 ? 'гол' : m.goals.length < 5 ? 'гола' : 'голов'}</span><div class="goals-chips">${m.goals.map((g) => `<span class="goal-chip ${g.isHome === false ? 'away' : ''}"><span class="goal-min">${escapeHtml(g.minutes || '—')}</span><span class="goal-team">${escapeHtml(g.team || (g.isHome ? m.home : m.away))}</span><span class="goal-score">${escapeHtml(g.score || '')}</span></span>`).join('')}</div></div>`;
+    const goals = Array.isArray(m.goals) ? m.goals.filter((g) => g) : [];
+    if (!goals.length) {
+      if (m.source === 'history' || m.source === 'extra') {
+        return `<div class="goals-empty">${m.loaded ? 'Без шайб' : 'Детали матча не загружены'}</div>`;
+      }
+      if (!m.loaded) return `<div class="goals-pending"><span class="mini-dot"></span>Детали матча загружаются…</div>`;
+      return `<div class="goals-empty">Без шайб</div>`;
+    }
+    const sorted = [...goals].sort((a, b) => {
+      const ta = minToSec(a.clock || a.minutes); const tb = minToSec(b.clock || b.minutes);
+      if (ta == null && tb == null) return 0;
+      if (ta == null) return 1;
+      if (tb == null) return -1;
+      return ta - tb;
+    });
+    const n = sorted.length;
+    const word = n === 1 ? 'шайба' : n < 5 ? 'шайбы' : 'шайб';
+    return `<div class="goals-list"><span class="goals-list-label">${n} ${word}</span><div class="goals-chips">${sorted.map((g) => {
+      const team = (g.isHome === true ? m.home : g.isHome === false ? m.away : '') || g.team || '';
+      return `<span class="goal-chip ${g.isHome === false ? 'away' : ''}"><span class="goal-min">${g.period ? `П${g.period} ` : ''}${escapeHtml(g.minutes || '—')}</span><span class="goal-team">${escapeHtml(team)}</span><span class="goal-score">${escapeHtml(g.score || '')}</span></span>`;
+    }).join('')}</div></div>`;
   }
   function forecastHtml(m) {
     if (m.source !== 'feed' && m.status === 'finished') return '';

@@ -39,6 +39,94 @@
   }
 
   function pct(v) { return Math.round(v * 1000) / 10; }
+  function ratioPct(part, total) { return total ? pct(part / total) : null; }
+
+  function periodScoresOf(m) {
+    const out = [];
+    const text = String(m && m.periodScore || '').trim();
+    if (!text) return out;
+    for (const token of text.split(/\s+/)) {
+      const match = token.match(/^(\d+)-(\d+)$/);
+      if (match) out.push([Number(match[1]), Number(match[2])]);
+    }
+    return out;
+  }
+  function clockSeconds(v) {
+    const m = String(v || '').match(/(\d+):(\d+)(?::(\d+))?/);
+    if (!m) return null;
+    return m[3] !== undefined ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : (+m[1]) * 60 + (+m[2]);
+  }
+  function firstGoalOf(m) {
+    const goals = Array.isArray(m && m.goals) ? m.goals.filter((g) => g) : [];
+    if (!goals.length) return null;
+    return [...goals].sort((a, b) => {
+      const ta = clockSeconds(a.clock || a.minutes);
+      const tb = clockSeconds(b.clock || b.minutes);
+      if (ta == null && tb == null) return 0;
+      if (ta == null) return 1;
+      if (tb == null) return -1;
+      return ta - tb;
+    })[0];
+  }
+  function hockeyGoalStats(matches) {
+    const list = (matches || []).filter((m) => m && m.homeScore != null && m.awayScore != null);
+    const detailed = list.filter((m) => m.loaded === true || (Array.isArray(m.goals) && m.goals.length));
+    const withGoal = detailed.filter((m) => firstGoalOf(m));
+    const withPeriods = detailed.filter((m) => periodScoresOf(m).length >= 1);
+    let firstHome = 0, firstAway = 0, early5 = 0, firstSecSum = 0, firstSecN = 0;
+    for (const m of withGoal) {
+      const g = firstGoalOf(m);
+      if (g.isHome === true) firstHome += 1; else if (g.isHome === false) firstAway += 1;
+      const sec = clockSeconds(g.minutes);
+      if (sec != null) { firstSecSum += sec; firstSecN += 1; if (sec <= 300) early5 += 1; }
+    }
+    let homeLead = 0, awayLead = 0, drawLead = 0, homeComeback = 0, awayComeback = 0;
+    const periodTotals = [0, 0, 0];
+    for (const m of withPeriods) {
+      const p1 = periodScoresOf(m)[0];
+      if (!p1) continue;
+      if (p1[0] > p1[1]) homeLead += 1; else if (p1[1] > p1[0]) awayLead += 1; else drawLead += 1;
+      if (m.homeScore > m.awayScore && p1[0] < p1[1]) homeComeback += 1;
+      if (m.awayScore > m.homeScore && p1[0] > p1[1]) awayComeback += 1;
+      periodScoresOf(m).slice(0, 3).forEach((p, i) => { periodTotals[i] += p[0] + p[1]; });
+    }
+    const pTotal = periodTotals.reduce((a, b) => a + b, 0);
+    return {
+      coverage: {
+        detailed_matches: detailed.length,
+        total_matches: list.length,
+        detailed_pct: ratioPct(detailed.length, list.length),
+      },
+      first_goal: {
+        sample: withGoal.length,
+        home_first_pct: ratioPct(firstHome, withGoal.length),
+        away_first_pct: ratioPct(firstAway, withGoal.length),
+        avg_minute: firstSecN ? Math.round((firstSecSum / firstSecN / 60) * 100) / 100 : null,
+        first_5min_pct: ratioPct(early5, firstSecN),
+      },
+      first_period: {
+        sample: withPeriods.length,
+        home_lead_pct: ratioPct(homeLead, withPeriods.length),
+        away_lead_pct: ratioPct(awayLead, withPeriods.length),
+        draw_pct: ratioPct(drawLead, withPeriods.length),
+      },
+      comeback_after_first_period: {
+        sample: withPeriods.length,
+        home_comeback_wins_pct: ratioPct(homeComeback, withPeriods.length),
+        away_comeback_wins_pct: ratioPct(awayComeback, withPeriods.length),
+        total_comeback_wins_pct: ratioPct(homeComeback + awayComeback, withPeriods.length),
+      },
+      goals_by_period: {
+        sample: withPeriods.length,
+        p1_avg: withPeriods.length ? Math.round((periodTotals[0] / withPeriods.length) * 100) / 100 : null,
+        p2_avg: withPeriods.length ? Math.round((periodTotals[1] / withPeriods.length) * 100) / 100 : null,
+        p3_avg: withPeriods.length ? Math.round((periodTotals[2] / withPeriods.length) * 100) / 100 : null,
+        p1_share_pct: ratioPct(periodTotals[0], pTotal),
+        p2_share_pct: ratioPct(periodTotals[1], pTotal),
+        p3_share_pct: ratioPct(periodTotals[2], pTotal),
+      },
+    };
+  }
 
   function summarize(matches, sport) {
     const list = matches.filter((m) => m && m.homeScore != null && m.awayScore != null);
@@ -78,6 +166,7 @@
       btts_pct: rate(sum.btts),
       over_pct: Object.fromEntries(lines.map((l) => [String(l), rate(over[String(l)])])),
       under_pct: Object.fromEntries(lines.map((l) => [String(l), n ? pct(1 - over[String(l)] / n) : 0])),
+      ...(sport === 'hockey' ? { goal_stats: hockeyGoalStats(list) } : {}),
       by_division: divOut,
     };
   }
@@ -142,11 +231,13 @@
       home_score: m.homeScore, away_score: m.awayScore,
       period_score: m.periodScore || null,
       time: m.timeText || null, status: m.status || 'finished',
+      goal_count: Array.isArray(m.goals) ? m.goals.length : 0,
     };
     if (Array.isArray(m.goals) && m.goals.length) {
       out.goals = m.goals.map((g) => ({
-        minute: g.minutes || null, team: g.team || null, is_home: g.isHome === true || g.isHome === false ? g.isHome : null,
-        score: g.score || null,
+        minute: g.minutes || null, period: g.period ?? null, team: g.team || null,
+        is_home: g.isHome === true || g.isHome === false ? g.isHome : null,
+        score: g.score || null, clock: g.clock || null,
       }));
     }
     if (Array.isArray(m.events) && m.events.length) {
@@ -170,6 +261,7 @@
       '- ИСТОЧНИК ДАННЫХ: BigSports.ru — API api.bigsports.ru (mass_media и match/info), страницы матчей bigsports.ru. Данные собраны Antibet и запечены в data/history.json (футбол) и data/hockey-history.json (хоккей); свежие завершённые матчи могут быть добавлены клиентом в блоки extra.',
       '- 5×5 BudnesLiga — это виртуальный футбол 5×5 (не реальный большой футбол): 4 дивизиона A, B, D, E; два тайма; команды и составы виртуальные/любительские. В экспорте есть история за доступный сезон 2026-07-01 — 2026-12-31 (10 995 матчей); январь–июнь 2026 в источнике отсутствуют. У части матчей загружены goals/events, у остальных — только счёт и разбивка по таймам.',
       '- RHL — это виртуальный хоккей (не реальный КХЛ/НХЛ): 7 дивизионов — Центр 1/2/3, Запад 1/2, Восток 1/2; три периода. История за 2026-01-02 — 2026-12-31 (18 340 матчей). Счёт в источнике итоговый; в RHL встречаются серии буллитов — не путай буллиты с голами основного времени; period_score есть там, где он доступен.',
+      '- Для хоккея у матчей с загруженными деталями есть goals[] с минутой, номером периода, командой и счётом после шайбы. В aggregates/summaries есть goal_stats: coverage загруженных деталей, первый гол (доля хозяев/гостей, средняя минута, доля первых голов в первые 5 минут), лидерство после 1-го периода, отыгрыши после 1-го периода и распределение шайб по периодам. Если данных по шайбам нет, не выдумывай их и учитывай coverage как ограничение.',
       '- Это виртуальные турниры BigSports с виртуальными командами и расписанием. Не переноси закономерности из этих лиг на реальный спорт и реальные чемпионаты.',
       '- Основная история лежит в data.football.matches и data.hockey.matches: id, division, day, home, away, home_score, away_score, period_score, time, status, goals[] и events[] (если загружены).',
       '- Для футбола period_score может содержать два тайма, для хоккея — три периода; если поле пустое или события отсутствуют, не выдумывай значения.',

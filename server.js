@@ -268,8 +268,13 @@ function normalizeMatch(data) {
   const info = data.gameInfo || {};
   const score = info.score || {};
   const events = Array.isArray(data.events) ? data.events : [];
+  const isGoal = (e) => e && (
+    e.event_id === 13
+    || /^Гол$/i.test(String(e.e_name || '').trim())
+    || (e.params && e.params.outlined && /^goal/i.test(String(e.params.outlined.icon || '')))
+  );
   const goals = events
-    .filter((e) => e && e.event_id === 13)
+    .filter(isGoal)
     .map((e) => ({
       minutes: (e.params && e.params.minutes) || null,
       team: (e.params && e.params.team) || null,

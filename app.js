@@ -1492,8 +1492,16 @@ function featurePanelDefs() {
     { key: 'tm85', tone: 'calm', title: 'ТМ 8.5 в матче', pass: (r) => r.total < 8.5, eligible: () => true, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 8 голов или меньше' },
     { key: 'tm95', tone: 'calm', title: 'ТМ 9.5 в матче', pass: (r) => r.total < 9.5, eligible: () => true, fact: (r) => `Тотал: ${r.total}`, desc: 'в матче 9 голов или меньше' },
     { key: 'notDraw', tone: 'first', title: 'Не ничья', pass: (r) => r.m.homeScore !== r.m.awayScore, eligible: () => true, fact: (r) => r.m.homeScore === r.m.awayScore ? 'Ничья' : 'Есть победитель', desc: 'матч заканчивается победой одной из команд' },
-    { key: 'homeWin', tone: 'first', title: 'Победа хозяев', pass: (r) => r.m.homeScore > r.m.awayScore, eligible: () => true, fact: (r) => `Хозяева: ${r.m.homeScore}`, desc: 'побеждает домашняя команда' },
-    { key: 'awayWin', tone: 'first', title: 'Победа гостей', pass: (r) => r.m.awayScore > r.m.homeScore, eligible: () => true, fact: (r) => `Гости: ${r.m.awayScore}`, desc: 'побеждает гостевая команда' },
+    { key: 'homeWin', tone: 'first', title: 'Победа левой команды (хозяев)', pass: (r) => r.m.homeScore > r.m.awayScore, eligible: () => true, fact: (r) => `Левая: ${r.m.homeScore}`, desc: 'побеждает левая команда — хозяева' },
+    { key: 'awayWin', tone: 'first', title: 'Победа правой команды (гостей)', pass: (r) => r.m.awayScore > r.m.homeScore, eligible: () => true, fact: (r) => `Правая: ${r.m.awayScore}`, desc: 'побеждает правая команда — гости' },
+    { key: 'h1Draw', tone: 'calm', title: '1-й тайм — ничья', pass: (r) => r.h1Draw === true, eligible: (r) => r.h1Draw != null, fact: (r) => `1Т: ${r.h1Score}`, desc: 'в первом тайме зафиксирована ничья' },
+    { key: 'h1NotDraw', tone: 'first', title: '1-й тайм — не ничья', pass: (r) => r.h1Draw === false, eligible: (r) => r.h1Draw != null, fact: (r) => `1Т: ${r.h1Score}`, desc: 'в первом тайме есть победитель' },
+    { key: 'h1HomeWin', tone: 'accent', title: '1-й тайм — победа левой команды', pass: (r) => r.h1HomeWin === true, eligible: (r) => r.h1HomeWin != null, fact: (r) => `1Т: ${r.h1Score}`, desc: 'левая команда выигрывает первый тайм' },
+    { key: 'h1AwayWin', tone: 'accent', title: '1-й тайм — победа правой команды', pass: (r) => r.h1AwayWin === true, eligible: (r) => r.h1AwayWin != null, fact: (r) => `1Т: ${r.h1Score}`, desc: 'правая команда выигрывает первый тайм' },
+    { key: 'h2Draw', tone: 'calm', title: '2-й тайм — ничья', pass: (r) => r.h2Draw === true, eligible: (r) => r.h2Draw != null, fact: (r) => `2Т: ${r.h2Score}`, desc: 'во втором тайме зафиксирована ничья' },
+    { key: 'h2NotDraw', tone: 'first', title: '2-й тайм — не ничья', pass: (r) => r.h2Draw === false, eligible: (r) => r.h2Draw != null, fact: (r) => `2Т: ${r.h2Score}`, desc: 'во втором тайме есть победитель' },
+    { key: 'h2HomeWin', tone: 'accent', title: '2-й тайм — победа левой команды', pass: (r) => r.h2HomeWin === true, eligible: (r) => r.h2HomeWin != null, fact: (r) => `2Т: ${r.h2Score}`, desc: 'левая команда выигрывает второй тайм' },
+    { key: 'h2AwayWin', tone: 'accent', title: '2-й тайм — победа правой команды', pass: (r) => r.h2AwayWin === true, eligible: (r) => r.h2AwayWin != null, fact: (r) => `2Т: ${r.h2Score}`, desc: 'правая команда выигрывает второй тайм' },
     { key: 'btts', tone: 'accent', title: 'Обе забьют', pass: (r) => r.btts, eligible: () => true, fact: () => 'Да', desc: 'обе команды забили хотя бы по голу' },
     { key: 'noBtts', tone: 'accent', title: 'Одна команда не забьёт', pass: (r) => !r.btts, eligible: () => true, fact: (r) => `Счёт: ${r.m.homeScore}:${r.m.awayScore}`, desc: 'хотя бы одна команда остаётся без гола' },
     { key: 'bttsO55', tone: 'hot', title: 'Обе забьют и ТБ 5.5', pass: (r) => r.btts && r.total > 5.5, eligible: () => true, fact: (r) => `Тотал: ${r.total}`, desc: 'обе забили, а тотал больше 5.5' },
@@ -1517,12 +1525,21 @@ function featureRowFromMatch(m, day) {
     ? ((firstIsHome && m.awayScore > m.homeScore) || (!firstIsHome && m.homeScore > m.awayScore))
     : false;
   const p1 = p[0];
+  const p2 = p[1];
+  const h1Score = p1 ? `${p1[0]}:${p1[1]}` : null;
+  const h2Score = p2 ? `${p2[0]}:${p2[1]}` : null;
+  const h1Draw = p1 ? p1[0] === p1[1] : null;
+  const h2Draw = p2 ? p2[0] === p2[1] : null;
+  const h1HomeWin = p1 ? p1[0] > p1[1] : null;
+  const h1AwayWin = p1 ? p1[1] > p1[0] : null;
+  const h2HomeWin = p2 ? p2[0] > p2[1] : null;
+  const h2AwayWin = p2 ? p2[1] > p2[0] : null;
   const leaderDiff = p1 ? p1[0] - p1[1] : null;
   const leaderTeam = leaderDiff == null || leaderDiff === 0 ? null : leaderDiff > 0 ? m.home : m.away;
   const leaderWin = leaderTeam
     ? (leaderTeam === m.home ? m.homeScore > m.awayScore : m.awayScore > m.homeScore)
     : false;
-  return { m, day: m.day || day || null, h1, h2, total: m.homeScore + m.awayScore, btts: m.homeScore > 0 && m.awayScore > 0, firstTeam, firstWin, comebackWin, leaderTeam, leaderWin };
+  return { m, day: m.day || day || null, h1, h2, h1Score, h2Score, h1Draw, h2Draw, h1HomeWin, h1AwayWin, h2HomeWin, h2AwayWin, total: m.homeScore + m.awayScore, btts: m.homeScore > 0 && m.awayScore > 0, firstTeam, firstWin, comebackWin, leaderTeam, leaderWin };
 }
 
 function goalRecordMatches() {

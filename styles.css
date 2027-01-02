@@ -1160,10 +1160,10 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 .wallet-history { display: flex; flex-direction: column; gap: 6px; max-height: 220px; overflow-y: auto; }
 
 .bet-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 6px 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.045);
   padding: 7px 2px;
   font-size: 0.82rem;
@@ -1171,13 +1171,30 @@ button.team:focus-visible { outline: 2px solid var(--accent); outline-offset: 4p
 }
 .bet-row:last-child { border-bottom: none; }
 .bet-row .bet-main { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bet-row .bet-odds {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid rgba(52, 211, 153, 0.22);
+  border-radius: 6px;
+  padding: 1px 5px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
 .bet-row .bet-stake { color: var(--text-dim); white-space: nowrap; }
 .bet-row .bet-result { font-weight: 700; white-space: nowrap; }
 .bet-result.won { color: var(--accent); }
 .bet-result.lost { color: var(--live); }
 .bet-result.pending { color: var(--amber); }
 
-.history-total { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 0.82rem; color: var(--text-dim); }
+.history-odds { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.history-odds-title { margin-bottom: 6px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-dim); }
+.history-odds-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.history-odds-item { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 6px 7px; border: 1px solid var(--line); border-radius: 9px; background: var(--bg-elev); }
+.history-odds-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.66rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.04em; }
+.history-odds-item b { font-size: 0.9rem; color: var(--text); font-variant-numeric: tabular-nums; }
+
+.history-total { display: flex; justify-content: space-between; gap: 10px; margin-top: 6px; padding-top: 0; border-top: none; font-size: 0.82rem; color: var(--text-dim); }
 .history-total b { color: var(--text); font-variant-numeric: tabular-nums; }
 
 .simulation-body { font-size: 0.85rem; line-height: 1.5; }

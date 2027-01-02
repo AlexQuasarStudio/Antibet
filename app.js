@@ -3524,12 +3524,32 @@ function describeBet(b, m) {
   return b.pick || b.outcome || '—';
 }
 
+function validBetOdds(bet) {
+  const odds = Number(bet && bet.odds);
+  return Number.isFinite(odds) && odds > 0 ? odds : null;
+}
+
+function averageBetOdds(bets) {
+  const values = (bets || []).map(validBetOdds).filter((v) => v != null);
+  if (!values.length) return null;
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function averageOddsText(value) {
+  return value == null ? '—' : value.toFixed(2);
+}
+
 function renderHistory() {
   const svg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" stroke-linecap="round"/></svg>`;
   const history = state.wallet.bets.slice().reverse();
+  const wonBets = state.wallet.bets.filter((b) => b.status === 'won');
+  const lostBets = state.wallet.bets.filter((b) => b.status === 'lost');
   const totalStake = state.wallet.bets.reduce((a, b) => a + b.stake, 0);
-  const totalWon = state.wallet.bets.filter((b) => b.status === 'won').reduce((a, b) => a + b.payout - b.stake, 0);
-  const losses = state.wallet.bets.filter((b) => b.status === 'lost').reduce((a, b) => a + b.stake, 0);
+  const totalWon = wonBets.reduce((a, b) => a + b.payout - b.stake, 0);
+  const losses = lostBets.reduce((a, b) => a + b.stake, 0);
+  const avgWinOdds = averageBetOdds(wonBets);
+  const avgLostOdds = averageBetOdds(lostBets);
+  const avgAllOdds = averageBetOdds(state.wallet.bets);
   const historyLimit = Math.max(HISTORY_BATCH, state.historyVisibleLimit || HISTORY_BATCH);
   const visibleHistory = history.slice(0, historyLimit);
 
@@ -3542,21 +3562,33 @@ function renderHistory() {
     const statusText = b.status === 'won' ? 'выигрыш' : b.status === 'lost' ? 'проигрыш' : 'ожидание';
     const statusClass = b.status === 'won' ? 'won' : b.status === 'lost' ? 'lost' : 'pending';
     const payout = b.status === 'won' ? `+${Math.round(b.payout - b.stake)} ₽` : b.status === 'lost' ? `−${b.stake} ₽` : '—';
-    const oddsBit = b.odds ? ` · ${b.odds.toFixed(2)}` : '';
+    const oddsText = averageOddsText(validBetOdds(b));
     const autoBit = b.auto ? '<span class="bet-auto-badge" title="Автоматическая ставка по сигналу">авто</span>' : '';
     const isNew = state.lastPlacedBet && state.lastPlacedBet.id === b.id && Date.now() - state.lastPlacedBet.at < 2700;
     return `
       <div class="bet-row${isNew ? ' bet-row-new' : ''}" data-bet-id="${b.id}">
-        <span class="bet-main">${autoBit}${mLabel} · ${escapeHtml(outcomeLabel)}${oddsBit}</span>
+        <span class="bet-main">${autoBit}${mLabel} · ${escapeHtml(outcomeLabel)}</span>
+        <span class="bet-odds" title="Коэффициент ставки">кэф ${escapeHtml(oddsText)}</span>
         <span class="bet-stake">${b.stake} ₽</span>
         <span class="bet-result ${statusClass}">${statusText} ${payout}</span>
       </div>`;
   }).join('');
 
+  const oddsSummary = state.wallet.bets.length ? `
+    <div class="history-odds">
+      <div class="history-odds-title">Средний кэф</div>
+      <div class="history-odds-grid">
+        <div class="history-odds-item"><span>Выигрыши</span><b>${averageOddsText(avgWinOdds)}</b></div>
+        <div class="history-odds-item"><span>Проигрыши</span><b>${averageOddsText(avgLostOdds)}</b></div>
+        <div class="history-odds-item"><span>В целом</span><b>${averageOddsText(avgAllOdds)}</b></div>
+      </div>
+    </div>` : '';
+
   els.historyBox.innerHTML = `
     <h3>${svg}История ставок</h3>
     <div class="wallet-history">${rows || '<div style="color:var(--text-dim);font-size:.82rem">Пока нет ставок. Автоставки появятся после первых сигналов.</div>'}</div>
     ${history.length > visibleHistory.length ? `<div class="pagination-bar pagination-compact"><span class="pagination-note">Показано ${visibleHistory.length} из ${history.length}</span><button class="btn" id="history-more-btn" type="button">Показать ещё ${Math.min(HISTORY_BATCH, history.length - visibleHistory.length)}</button></div>` : ''}
+    ${oddsSummary}
     ${state.wallet.bets.length ? `<div class="history-total"><span>Итого в ставки: <b>${totalStake} ₽</b></span><span>Прибыль: <b style="color:${totalWon - losses >= 0 ? 'var(--accent)' : 'var(--live)'}">${totalWon - losses >= 0 ? '+' : ''}${totalWon - losses} ₽</b></span></div>` : ''}
   `;
   const historyMore = document.getElementById('history-more-btn');

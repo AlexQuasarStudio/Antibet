@@ -4324,6 +4324,15 @@ function scheduleRender() {
 
 /* ---------- Загрузка списка матчей ---------- */
 
+function listScoreDoesNotOverrideDetails(p, rawHasScore, rawHomeScore, rawAwayScore) {
+  if (!p || p.loaded !== true || p.homeScore == null || p.awayScore == null) return false;
+  // Финальный счёт из деталей матча (match/info) не откатываем к устаревшему списку.
+  if (p.status === 'finished') return true;
+  // В live счёт может только расти; меньший total из кэша списка — устаревший.
+  if (!rawHasScore) return true;
+  return (rawHomeScore + rawAwayScore) < (Number(p.homeScore) + Number(p.awayScore));
+}
+
 async function loadList(silent = false) {
   state.listLoaded = true;
   state.loading = true;
@@ -4416,11 +4425,12 @@ async function loadList(silent = false) {
           };
         }
 
+        const keepDetailsScore = listScoreDoesNotOverrideDetails(p, rawHasScore, rawHomeScore, rawAwayScore);
         return {
           ...p,
           title,
-          homeScore: rawHasScore ? rawHomeScore : (p.homeScore ?? null),
-          awayScore: rawHasScore ? rawAwayScore : (p.awayScore ?? null),
+          homeScore: keepDetailsScore ? p.homeScore : (rawHasScore ? rawHomeScore : (p.homeScore ?? null)),
+          awayScore: keepDetailsScore ? p.awayScore : (rawHasScore ? rawAwayScore : (p.awayScore ?? null)),
           seasonId: raw.seasonId || p.seasonId || null,
         };
       });

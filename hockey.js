@@ -8,6 +8,7 @@
    ============================================================ */
 
 (function initHockey() {
+  const TeamNames = window.TeamNames || { normalizeTeamName: (name) => name, normalizeMatch: (match) => match };
   const DIVISIONS = [
     { key: 'rhl_c1', name: 'Центр 1', short: 'Ц1' },
     { key: 'rhl_c2', name: 'Центр 2', short: 'Ц2' },
@@ -114,7 +115,9 @@
   function fair(p) { return p > 0 ? Math.round((1 / p) * 100) / 100 : 99; }
   function parseTitle(title) {
     const m = String(title || '').match(/^(.+?)\s+vs\.?\s+(.+?)(?:\s+\d{4}-\d{2}-\d{2})?$/i);
-    return m ? { home: m[1].trim(), away: m[2].trim() } : { home: '', away: '' };
+    return m
+      ? { home: TeamNames.normalizeTeamName(m[1].trim()), away: TeamNames.normalizeTeamName(m[2].trim()) }
+      : { home: '', away: '' };
   }
   function statusFromInfo(info) {
     const v = info && info.livematch;
@@ -152,13 +155,13 @@
         period: g.period ?? null,
       })) : [];
     const events = Array.isArray(m.events) ? m.events.slice(0, 100) : [];
-    return {
+    return TeamNames.normalizeMatch({
       id: m.id, division: m.division, day: m.day, home: m.home, away: m.away,
       homeScore: m.homeScore, awayScore: m.awayScore, periodScore: m.periodScore || null,
       timeText: m.timeText || null, logos: m.logos || { home: null, away: null },
       status: 'finished', loaded: goals.length > 0 || events.length > 0,
       goals, events, source: 'extra',
-    };
+    });
   }
   function flushBake() {
     state.bakeTimer = null;
@@ -192,14 +195,14 @@
       else if (Array.isArray(fetched.matches)) list = fetched.matches;
       state.historyMeta = { generatedAt: fetched.generatedAt || null, days: fetched.days || null, total: list.length };
     }
-    state.history = list.filter((m) => m && m.id && m.homeScore != null && m.awayScore != null && m.division).map((m) => ({
+    state.history = list.filter((m) => m && m.id && m.homeScore != null && m.awayScore != null && m.division).map((m) => TeamNames.normalizeMatch({
       ...m, status: 'finished',
       loaded: m.loaded === true || !!((Array.isArray(m.goals) && m.goals.length) || (Array.isArray(m.events) && m.events.length)),
       source: 'history',
     }));
     state.bakedIds = new Set(state.history.map((m) => m.id));
     state.bakedLastDay = state.history.reduce((mx, m) => (!mx || (m.day && m.day > mx) ? m.day : mx), null);
-    state.extra = loadExtra().filter((m) => m && m.id && m.homeScore != null && m.awayScore != null);
+    state.extra = loadExtra().filter((m) => m && m.id && m.homeScore != null && m.awayScore != null).map((m) => TeamNames.normalizeMatch(m));
     for (const m of state.extra) {
       if (!state.bakedIds.has(m.id) && !state.history.some((x) => x.id === m.id)) state.history.push({ ...m, source: 'extra', status: 'finished', loaded: false });
     }
@@ -258,7 +261,7 @@
     const title = raw.title || '';
     const parsed = parseTitle(title);
     if (raw.loaded === true && raw.status) {
-      const m = {
+      const m = TeamNames.normalizeMatch({
         id: raw.id, division: divKey, day, title,
         home: clean(raw.home) || parsed.home, away: clean(raw.away) || parsed.away,
         homeScore: raw.status === 'scheduled' ? null : (raw.homeScore ?? null),
@@ -269,12 +272,12 @@
         goals: Array.isArray(raw.goals) ? raw.goals : [],
         events: Array.isArray(raw.events) ? raw.events : [],
         source: 'feed',
-      };
+      });
       ensurePeriodScore(m);
       return m;
     }
     const hasScore = typeof raw.homeScore === 'number' && typeof raw.awayScore === 'number';
-    return {
+    return TeamNames.normalizeMatch({
       id: raw.id, division: divKey, day, title,
       home: clean(raw.home) || parsed.home, away: clean(raw.away) || parsed.away,
       homeScore: hasScore ? raw.homeScore : null, awayScore: hasScore ? raw.awayScore : null,
@@ -282,20 +285,20 @@
       status: raw.status || (hasScore ? 'finished' : 'scheduled'),
       loaded: false, timeText: raw.timeText || null,
       logos: raw.logos || { home: null, away: null }, goals: [], events: [], source: 'feed',
-    };
+    });
   }
 
   function normalizedHistoryMatch(m) {
     if (m.division !== state.active && !DIV_BY_KEY.has(m.division)) return null;
     const periods = periodsFromScore(m);
-    return {
+    return TeamNames.normalizeMatch({
       ...m,
       timeText: m.timeText || null,
       periodScore: periods.length ? m.periodScore : (m.periodScore || null),
       loaded: m.loaded === true || !!((Array.isArray(m.goals) && m.goals.length) || (Array.isArray(m.events) && m.events.length)),
       status: 'finished', source: m.source || 'history',
       logos: m.logos || { home: null, away: null },
-    };
+    });
   }
 
   async function loadDay(day, opts = {}) {
@@ -431,6 +434,7 @@
     if (teams.away && teams.away.name) m.away = teams.away.name;
     if (teams.home || teams.away) m.logos = { home: (teams.home && teams.home.logo) || null, away: (teams.away && teams.away.logo) || null };
     if (info.date) { const t = String(info.date).split(' ')[1]; if (t) m.timeText = t.slice(0, 5); }
+    TeamNames.normalizeMatch(m);
     m.loaded = true;
     m.source = 'feed';
     if (m.status === 'finished' && m.homeScore != null && m.awayScore != null) rememberFinished(m);

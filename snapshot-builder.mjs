@@ -12,6 +12,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { DIVISIONS, getDivisionMatches, getMatchInfo } from './server.js';
+import TeamNames from './team-names.js';
 
 function moscowIso(d = new Date()) {
   const fmt = new Intl.DateTimeFormat('en-CA', {
@@ -43,10 +44,13 @@ function statusFromMatch(gameInfo) {
   return 'scheduled';
 }
 function parseTitle(title) {
-  const clean = (s) => s.replace(/ люб\.| am\.| люб/gi, '').trim();
+  const clean = (s) => String(s).replace(/<[^>]+>/g, '').trim();
   const m = String(title || '').match(/^(.+?)\s+vs\.?\s+(.+?)(?:\s+\d{4}-\d{2}-\d{2})?$/i);
   if (!m) return { home: '', away: '' };
-  return { home: clean(m[1]), away: clean(m[2]) };
+  return {
+    home: TeamNames.normalizeTeamName(clean(m[1])),
+    away: TeamNames.normalizeTeamName(clean(m[2])),
+  };
 }
 function goalsFromEvents(events) {
   if (!Array.isArray(events)) return [];
@@ -143,7 +147,7 @@ async function fetchOne(key, raw, existing, errors) {
   } catch (err) {
     errors.push(`${key}/${raw.id}: детали недоступны (${err.message})`);
   }
-  return stub;
+  return TeamNames.normalizeMatch(stub);
 }
 
 export async function buildSnapshot({
@@ -192,7 +196,7 @@ export async function buildSnapshot({
     for (const raw of lists[key]) {
       const ex = reusedById.get(`${key}|${raw.id}`);
       if (reuseExisting(ex, raw)) {
-        result.matches[key].push(ex);
+        result.matches[key].push(TeamNames.normalizeMatch(ex));
       } else {
         pending.push({ key, raw, existing: ex && ex.loaded === true ? ex : null });
       }
@@ -219,10 +223,10 @@ export async function buildSnapshot({
     for (const raw of lists[key]) {
       const ex = reusedById.get(`${key}|${raw.id}`);
       if (reuseExisting(ex, raw)) {
-        merged.push(ex);
+        merged.push(TeamNames.normalizeMatch(ex));
       } else {
         const fresh = freshById.get(`${key}|${raw.id}`);
-        if (fresh) merged.push(fresh);
+        if (fresh) merged.push(TeamNames.normalizeMatch(fresh));
       }
     }
     result.matches[key] = merged;

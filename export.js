@@ -7,6 +7,7 @@
    ============================================================ */
 
 (function initExport() {
+  const TeamNames = window.TeamNames || { normalizeMatch: (match) => match };
   const FOOTBALL_HISTORY = 'data/history.json';
   const HOCKEY_HISTORY = 'data/hockey-history.json';
   const BETBOOM_MODEL = 'data/betboom-model.json';
@@ -270,6 +271,7 @@
   }
 
   function describeMatch(m) {
+    TeamNames.normalizeMatch(m);
     const out = {
       id: m.id, division: m.division, day: m.day, home: m.home, away: m.away,
       home_score: m.homeScore, away_score: m.awayScore,

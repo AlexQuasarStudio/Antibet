@@ -1,5 +1,7 @@
 'use strict';
 
+const TeamNames = window.TeamNames || { normalizeTeamName: (name) => name, normalizeMatch: (match) => match };
+
 /* ============================================================
    Antibet — живой дашборд 5×5 BudnesLiga
    Человеческий ритм: перечень - один раз, голы - по одному,
@@ -284,10 +286,13 @@ async function fetchMatchInfo(matchId) {
 
 function parseTitle(title) {
   // "Герта люб. vs Айнтрахт люб. 2026-12-29"
-  const clean = (s) => s.replace(/ люб\.| am\.| люб/gi, '').trim();
-  const m = title.match(/^(.+?)\s+vs\.?\s+(.+?)(?:\s+\d{4}-\d{2}-\d{2})?$/i);
+  const clean = (s) => s.replace(/<[^>]+>/g, '').trim();
+  const m = String(title || '').match(/^(.+?)\s+vs\.?\s+(.+?)(?:\s+\d{4}-\d{2}-\d{2})?$/i);
   if (!m) return { home: '', away: '' };
-  return { home: clean(m[1]), away: clean(m[2]) };
+  return {
+    home: TeamNames.normalizeTeamName(clean(m[1])),
+    away: TeamNames.normalizeTeamName(clean(m[2])),
+  };
 }
 
 function extractGoals(events) {
@@ -2782,7 +2787,7 @@ function footballExtraWrite(list) {
   try { localStorage.setItem(FOOTBALL_EXTRA_KEY, JSON.stringify(list)); } catch { /* ignore */ }
 }
 function footballHistoryRow(m) {
-  return {
+  return TeamNames.normalizeMatch({
     id: m.id, division: m.division, home: m.home, away: m.away,
     homeScore: m.homeScore, awayScore: m.awayScore, periodScore: m.periodScore || null,
     status: 'finished', loaded: true,
@@ -2790,7 +2795,7 @@ function footballHistoryRow(m) {
     events: Array.isArray(m.events) ? m.events : [],
     timeText: m.timeText || null, day: m.day || null,
     logos: m.logos || { home: null, away: null }, source: m.source || 'extra',
-  };
+  });
 }
 function footballRememberFinished(m) {
   if (!m || m.status !== 'finished' || m.homeScore == null || m.awayScore == null || !m.day || !m.division) return false;
@@ -4419,7 +4424,10 @@ async function loadList(silent = false) {
           seasonId: raw.seasonId || p.seasonId || null,
         };
       });
-      const matchesWithDay = matches.map((m) => ({ ...m, day: m.day || state.date }));
+      const matchesWithDay = matches.map((m) => {
+        const normalized = TeamNames.normalizeMatch(m);
+        return { ...normalized, day: m.day || state.date };
+      });
       state.divisions.set(div.key, { division: div, matches: matchesWithDay });
     }
     if (!keepExisting) state.dataVersion += 1;
@@ -4564,12 +4572,13 @@ function applyMatchData(m, data) {
   }
   m.timeText = formatTime(info.date) || m.timeText;
   const teams = info.teams || {};
-  m.home = (teams.home && teams.home.name) || m.home;
-  m.away = (teams.away && teams.away.name) || m.away;
+  m.home = TeamNames.normalizeTeamName((teams.home && teams.home.name) || m.home);
+  m.away = TeamNames.normalizeTeamName((teams.away && teams.away.name) || m.away);
   m.logos = {
     home: (teams.home && teams.home.logo) || null,
     away: (teams.away && teams.away.logo) || null,
   };
+  TeamNames.normalizeMatch(m);
   m.loaded = true;
   state.dataVersion += 1;
   evaluateWallet();

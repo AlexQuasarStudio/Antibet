@@ -14,6 +14,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const TeamNames = require('./team-names.js');
 
 const PORT = Number(process.env.PORT || 3000);
 const ROOT = __dirname;
@@ -270,6 +271,7 @@ function normalizeMatch(data) {
   const info = data.gameInfo || {};
   const score = info.score || {};
   const events = Array.isArray(data.events) ? data.events : [];
+  TeamNames.normalizeEvents(events);
   const isGoal = (e) => e && (
     e.event_id === 13
     || /^Гол$/i.test(String(e.e_name || '').trim())
@@ -304,8 +306,8 @@ function normalizeMatch(data) {
           score_period: score.score_period || null,
         },
         teams: {
-          home: { name: (info.teams && info.teams.home && info.teams.home.name) || '', logo: (info.teams && info.teams.home && info.teams.home.logo) || null },
-          away: { name: (info.teams && info.teams.away && info.teams.away.name) || '', logo: (info.teams && info.teams.away && info.teams.away.logo) || null },
+          home: { name: TeamNames.normalizeTeamName((info.teams && info.teams.home && info.teams.home.name) || ''), logo: (info.teams && info.teams.home && info.teams.home.logo) || null },
+          away: { name: TeamNames.normalizeTeamName((info.teams && info.teams.away && info.teams.away.name) || ''), logo: (info.teams && info.teams.away && info.teams.away.logo) || null },
         },
       },
       events,
@@ -320,7 +322,7 @@ async function getMatchInfo(matchId) {
   const fresh = cacheGet(key);
   if (fresh) return fresh;
 
-  const url = `${MATCH_INFO}?endpoint=match/info&match_id=${matchId}&site=b&lang=ru&team_lang=en`;
+  const url = `${MATCH_INFO}?endpoint=match/info&match_id=${matchId}&site=b&lang=ru&team_lang=ru`;
   let json;
   try {
     json = await outboundFetch(url);
@@ -430,7 +432,9 @@ async function route(req, res) {
             if (!m || !m.id || !m.division || !m.day || m.homeScore == null || m.awayScore == null) continue;
             if (ids.has(m.id)) continue;
             matches.push({
-              id: m.id, division: m.division, day: m.day, home: m.home || '', away: m.away || '',
+              id: m.id, division: m.division, day: m.day,
+              home: TeamNames.normalizeTeamName(m.home || ''),
+              away: TeamNames.normalizeTeamName(m.away || ''),
               homeScore: Number(m.homeScore), awayScore: Number(m.awayScore), periodScore: m.periodScore || null,
               timeText: m.timeText || null, logos: m.logos || { home: null, away: null }, status: 'finished', loaded: false,
             });

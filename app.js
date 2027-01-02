@@ -1557,8 +1557,11 @@ function goalRecordsData() {
   const matches = goalRecordMatches();
   const best = {};
   const consider = (key, value, payload) => {
-    if (!best[key] || value > best[key].value) best[key] = { value, count: 1, ...payload };
-    else if (value === best[key].value) best[key].count += 1;
+    if (!best[key] || value > best[key].value) best[key] = { value, count: 1, items: [payload], ...payload };
+    else if (value === best[key].value) {
+      best[key].count += 1;
+      best[key].items.push(payload);
+    }
   };
   for (const m of matches) {
     const home = Number(m.homeScore), away = Number(m.awayScore);
@@ -1584,19 +1587,28 @@ function goalRecordsHtml() {
     return div ? div.name : (m.division || '—');
   };
   const matchMeta = (m) => `${escapeHtml(m.home)} — ${escapeHtml(m.away)} · ${m.homeScore}:${m.awayScore} · ${escapeHtml(dayLabel(m.day))} · ${escapeHtml(divName(m))}`;
-  const card = (tone, title, best, value, fact) => best ? `
+  const repeatList = (best, detailFn) => {
+    if (!best || best.count <= 1) return '';
+    const items = Array.isArray(best.items) && best.items.length ? best.items : [best];
+    const rows = items.map((item) => {
+      const detail = detailFn ? detailFn(item) : '';
+      return `<div class="record-repeat-item">${matchMeta(item.m)}${detail ? ` · ${escapeHtml(detail)}` : ''}</div>`;
+    }).join('');
+    return `<details class="record-repeat"><summary>Такое значение встречается ${best.count} ${plural(best.count, 'раз', 'раза', 'раз')} — показать где</summary><div class="record-repeat-list">${rows}</div></details>`;
+  };
+  const card = (tone, title, best, value, fact, detailFn) => best ? `
     <article class="feature-card tone-${tone} record-card">
       <div class="feature-card-head"><h3>${title}</h3><span class="feature-rate">${value}</span></div>
       <div class="feature-card-desc">${fact}</div>
       <div class="record-meta">${matchMeta(best.m)}</div>
-      ${best.count > 1 ? `<div class="record-repeat">Такое значение встречается ${best.count} ${plural(best.count, 'раз', 'раза', 'раз')}</div>` : ''}
+      ${repeatList(best, detailFn)}
     </article>` : '';
   const b = data.best;
   const cards = [
     card('hot', 'Максимум голов в матче', b.total, `${b.total.value} ${plural(b.total.value, 'гол', 'гола', 'голов')}`, `${b.total.home}:${b.total.away}`),
-    card('accent', 'Максимум голов одной команды', b.team, `${b.team.value} ${plural(b.team.value, 'гол', 'гола', 'голов')}`, `${escapeHtml(b.team.team || '')}`),
+    card('accent', 'Максимум голов одной команды', b.team, `${b.team.value} ${plural(b.team.value, 'гол', 'гола', 'голов')}`, `${escapeHtml(b.team.team || '')}`, (item) => item.team || ''),
     card('first', 'Самая крупная победа', b.margin, `+${b.margin.value}`, `${b.margin.home}:${b.margin.away}`),
-    card('calm', 'Максимум голов в одном тайме', b.half, `${b.half.value} ${plural(b.half.value, 'гол', 'гола', 'голов')}`, `${b.half.half === 1 ? '1-й тайм' : '2-й тайм'} · ${b.half.score}`),
+    card('calm', 'Максимум голов в одном тайме', b.half, `${b.half.value} ${plural(b.half.value, 'гол', 'гола', 'голов')}`, `${b.half.half === 1 ? '1-й тайм' : '2-й тайм'} · ${b.half.score}`, (item) => `${item.half === 1 ? '1-й тайм' : '2-й тайм'} · ${item.score}`),
   ].filter(Boolean);
   return `<section class="records-section" aria-label="Абсолютные рекорды по голам">
     <div class="feature-tables-head"><h2>Абсолютные рекорды по голам</h2><span class="feature-tables-note">Все дивизионы · вся загруженная история · ${data.count} матчей</span></div>
@@ -1612,8 +1624,11 @@ function comebackRecordsData() {
   let inPlayComebacks = 0;
   let inPlayBig = 0;
   const consider = (key, value, payload) => {
-    if (!best[key] || value > best[key].value) best[key] = { value, count: 1, ...payload };
-    else if (value === best[key].value) best[key].count += 1;
+    if (!best[key] || value > best[key].value) best[key] = { value, count: 1, items: [payload], ...payload };
+    else if (value === best[key].value) {
+      best[key].count += 1;
+      best[key].items.push(payload);
+    }
   };
   for (const m of matches) {
     const p = periodSplits(m);
@@ -1681,20 +1696,29 @@ function comebackRecordsHtml() {
   const path = (b) => `${b.h1}:${b.a1} → ${b.m.homeScore}:${b.m.awayScore}`;
   const inplayPath = (b) => `${b.fromH}:${b.fromA}${b.minute ? ` (${b.minute})` : ''} → ${b.m.homeScore}:${b.m.awayScore}`;
   const meta = (b) => `${escapeHtml(b.m.home)} — ${escapeHtml(b.m.away)} · ${escapeHtml(dayLabel(b.m.day))} · ${escapeHtml(divName(b.m))}`;
-  const card = (tone, title, best, value, fact) => best ? `
+  const repeatList = (best, detailFn) => {
+    if (!best || best.count <= 1) return '';
+    const items = Array.isArray(best.items) && best.items.length ? best.items : [best];
+    const rows = items.map((item) => {
+      const detail = detailFn ? detailFn(item) : '';
+      return `<div class="record-repeat-item">${meta(item)}${detail ? ` · ${escapeHtml(detail)}` : ''}</div>`;
+    }).join('');
+    return `<details class="record-repeat"><summary>Такое значение встречается ${best.count} ${plural(best.count, 'раз', 'раза', 'раз')} — показать где</summary><div class="record-repeat-list">${rows}</div></details>`;
+  };
+  const card = (tone, title, best, value, fact, detailFn) => best ? `
     <article class="feature-card tone-${tone} record-card">
       <div class="feature-card-head"><h3>${title}</h3><span class="feature-rate">${value}</span></div>
       <div class="feature-card-desc">${fact}</div>
       <div class="record-meta">${meta(best)}</div>
-      ${best.count > 1 ? `<div class="record-repeat">Такое значение встречается ${best.count} ${plural(best.count, 'раз', 'раза', 'раз')}</div>` : ''}
+      ${repeatList(best, detailFn)}
     </article>` : '';
   const b = data.best;
   const share = data.count ? Math.round((data.comebacks / data.count) * 1000) / 10 : 0;
   const cards = [
-    card('hot', 'Максимальный отыгрыш по ходу матча', b.inplayDeficit, `${b.inplayDeficit.value} ${plural(b.inplayDeficit.value, 'гол', 'гола', 'голов')}`, `Счёт в момент отставания: ${inplayPath(b.inplayDeficit)}`),
-    card('first', 'Максимальный отыгрыш после 1-го тайма', b.deficit, `${b.deficit.value} ${plural(b.deficit.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.deficit)}`),
-    card('hot', 'Самый результативный камбэк', b.total, `${b.total.value} ${plural(b.total.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.total)}`),
-    card('accent', 'Больше всего голов за 2-й тайм в камбэке', b.second, `${b.second.value} ${plural(b.second.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.second)}`),
+    card('hot', 'Максимальный отыгрыш по ходу матча', b.inplayDeficit, `${b.inplayDeficit.value} ${plural(b.inplayDeficit.value, 'гол', 'гола', 'голов')}`, `Счёт в момент отставания: ${inplayPath(b.inplayDeficit)}`, (item) => inplayPath(item)),
+    card('first', 'Максимальный отыгрыш после 1-го тайма', b.deficit, `${b.deficit.value} ${plural(b.deficit.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.deficit)}`, (item) => `1Т ${path(item)}`),
+    card('hot', 'Самый результативный камбэк', b.total, `${b.total.value} ${plural(b.total.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.total)}`, (item) => `1Т ${path(item)}`),
+    card('accent', 'Больше всего голов за 2-й тайм в камбэке', b.second, `${b.second.value} ${plural(b.second.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.second)}`, (item) => `1Т ${path(item)}`),
   ].filter(Boolean);
   return `<section class="records-section comeback-records-section" aria-label="Рекордные камбэки">
     <div class="feature-tables-head"><h2>Рекордные камбэки</h2><span class="feature-tables-note">Отыгрыш после 1-го тайма · ${data.comebacks} из ${data.count} матчей (${share}%) · с отставанием 3+ гола: ${data.big}</span></div>

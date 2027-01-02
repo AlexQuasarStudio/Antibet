@@ -2350,9 +2350,12 @@ function scrollToMatchCard(matchId) {
 /* ---------- Рекомендация ---------- */
 
 function findNextMatch(matches) {
-  const scheduled = matches.filter((m) => m.status === 'scheduled' || m.status === 'live');
+  const scheduled = matches.filter((m) => m.status === 'scheduled');
   if (!scheduled.length) return null;
-  return [...scheduled].sort((a, b) => String(a.timeText || '99:99').localeCompare(String(b.timeText || '99:99')))[0] || null;
+  return [...scheduled].sort((a, b) =>
+    String(a.timeText || '99:99').localeCompare(String(b.timeText || '99:99'))
+    || Number(a.id) - Number(b.id)
+  )[0] || null;
 }
 
 function recommendation(divisionKey, matches) {
@@ -3837,7 +3840,7 @@ function renderMatchesNow() {
     }
     const isUpcoming = m.status !== 'finished';
     const analysis = analyses.get(m.id) || null;
-    const isNext = isUpcoming && nextMatch && m.id === nextMatch.id;
+    const isNext = m.status === 'scheduled' && nextMatch && m.id === nextMatch.id;
     const isGood = !!(analysis && analysis.tags.length);
 
     // --- исход: кто победитель, первый голящий ---

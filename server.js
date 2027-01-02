@@ -317,10 +317,12 @@ function normalizeMatch(data) {
   };
 }
 
-async function getMatchInfo(matchId) {
+async function getMatchInfo(matchId, { force = false } = {}) {
   const key = `match:${matchId}`;
-  const fresh = cacheGet(key);
-  if (fresh) return fresh;
+  if (!force) {
+    const fresh = cacheGet(key);
+    if (fresh) return fresh;
+  }
 
   const url = `${MATCH_INFO}?endpoint=match/info&match_id=${matchId}&site=b&lang=ru&team_lang=ru`;
   let json;
@@ -398,7 +400,8 @@ async function route(req, res) {
         return;
       }
       try {
-        const data = await getMatchInfo(id);
+        const force = url.searchParams.get('fresh') === '1';
+        const data = await getMatchInfo(id, { force });
         // завершённые матчи не меняются — кэшируем дольше; живые — коротко
         const finished = data && data.gameInfo && data.gameInfo.livematch === 'Завершён';
         const maxAge = finished ? 3600 : 8;

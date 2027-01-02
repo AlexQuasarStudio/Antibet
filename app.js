@@ -271,9 +271,9 @@ async function fetchDivisions(date) {
   return out;
 }
 
-async function fetchMatchInfo(matchId) {
+async function fetchMatchInfo(matchId, { force = false } = {}) {
   try {
-    const res = await fetch(`/api/match/${matchId}`, { cache: 'no-store' });
+    const res = await fetch(`/api/match/${matchId}${force ? '?fresh=1' : ''}`, { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
       if (data) return data;
@@ -4325,14 +4325,15 @@ function escapeAttr(s) {
 const inFlight = new Set();
 
 async function ensureMatchLoaded(m, { force = false } = {}) {
-  if (!force && m.loaded && m.status !== 'live') return;
+  const detailsStale = m.detailsStale === true;
+  if (!force && !detailsStale && m.loaded && m.status !== 'live') return;
   if (inFlight.has(m.id)) {
     while (inFlight.has(m.id)) await new Promise((r) => setTimeout(r, 100));
     return;
   }
   inFlight.add(m.id);
   try {
-    const data = await fetchMatchInfo(m.id);
+    const data = await fetchMatchInfo(m.id, { force: force || detailsStale });
     if (data) applyMatchData(m, data);
   } catch (err) {
     // оставляем со старыми данными
@@ -4361,11 +4362,19 @@ function scheduleRender() {
 
 function listScoreDoesNotOverrideDetails(p, rawHasScore, rawHomeScore, rawAwayScore) {
   if (!p || p.loaded !== true || p.homeScore == null || p.awayScore == null) return false;
-  // Финальный счёт из деталей матча (match/info) не откатываем к устаревшему списку.
-  if (p.status === 'finished') return true;
-  // В live счёт может только расти; меньший total из кэша списка — устаревший.
   if (!rawHasScore) return true;
-  return (rawHomeScore + rawAwayScore) < (Number(p.homeScore) + Number(p.awayScore));
+  const pTotal = Number(p.homeScore) + Number(p.awayScore);
+  const rawTotal = rawHomeScore + rawAwayScore;
+  // Если список знает о счёте больше, значит детали закэшированы до последнего гола.
+  if (rawTotal !== pTotal) return rawTotal < pTotal;
+  // При равном total финальные детали остаются приоритетными.
+  return p.status === 'finished';
+}
+
+function detailsNeedRefresh(p, rawHasScore, rawHomeScore, rawAwayScore) {
+  if (!p || p.loaded !== true || p.status !== 'finished' || !rawHasScore) return false;
+  if (p.homeScore == null || p.awayScore == null) return false;
+  return (rawHomeScore + rawAwayScore) > (Number(p.homeScore) + Number(p.awayScore));
 }
 
 async function loadList(silent = false) {
@@ -4461,12 +4470,14 @@ async function loadList(silent = false) {
         }
 
         const keepDetailsScore = listScoreDoesNotOverrideDetails(p, rawHasScore, rawHomeScore, rawAwayScore);
+        const detailsStale = detailsNeedRefresh(p, rawHasScore, rawHomeScore, rawAwayScore);
         return {
           ...p,
           title,
           homeScore: keepDetailsScore ? p.homeScore : (rawHasScore ? rawHomeScore : (p.homeScore ?? null)),
           awayScore: keepDetailsScore ? p.awayScore : (rawHasScore ? rawAwayScore : (p.awayScore ?? null)),
           seasonId: raw.seasonId || p.seasonId || null,
+          ...(detailsStale ? { detailsStale: true } : {}),
         };
       });
       const matchesWithDay = matches.map((m) => {
@@ -4516,7 +4527,7 @@ async function loadDetailsInBackground(silent = false) {
     renderStatus(`Снимок за ${state.snapshot.date} (${state.snapshot.at || '—'}) · обновление раз в 30 минут · детали ${total}/${total}`, '');
     return;
   }
-  const all = collectAllMatches().filter((m) => !m.loaded || m.status === 'live');
+  const all = collectAllMatches().filter((m) => !m.loaded || m.status === 'live' || m.detailsStale === true);
   // видимый дивизион — первым, дальше — остальные; внутри группы: свежее → старое
   const byTimeDesc = (a, b) => {
     const ta = a.timeText || '';
@@ -4544,7 +4555,7 @@ async function loadDetailsInBackground(silent = false) {
       if (state.loadGeneration !== gen) return;
       const m = order[next];
       next += 1;
-      await ensureMatchLoaded(m, { force: m.status === 'live' });
+      await ensureMatchLoaded(m, { force: m.status === 'live' || m.detailsStale === true });
       if (state.loadGeneration !== gen) return;
       done += 1;
       if (!silent) renderStatus(`Загружаю свежие данные… ${done}/${total}`, 'loading');
@@ -4624,6 +4635,7 @@ function applyMatchData(m, data) {
     away: (teams.away && teams.away.logo) || null,
   };
   TeamNames.normalizeMatch(m);
+  delete m.detailsStale;
   m.loaded = true;
   state.dataVersion += 1;
   evaluateWallet();

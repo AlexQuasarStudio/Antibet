@@ -47,7 +47,21 @@
     ['Хоффенхайм люб.', 'Hoffenheim', null],
   ];
   const HOCKEY_TEAMS = [
+    ['Авиатор', 'Aviator', null],
+    ['Акулы', 'Akuly', null],
+    ['Атлант', 'Atlant', null],
+    ['Беркут', 'Berkut', null],
     ['Горняк', 'Gornyak', null],
+    ['Динамо', 'Dinamo', null],
+    ['Львы', 'Lvy', null],
+    ['Ракета', 'Raketa', null],
+    ['Реактор', 'Reaktor', null],
+    ['Рыси', 'Rysi', null],
+    ['Спарта', 'Sparta', null],
+    ['Тигры', 'Tigry', null],
+    ['Титан', 'Titan', null],
+    ['Феникс', 'Feniks', null],
+    ['Электроник', 'Elektronik', null],
     ['Энергия', 'Energiya', null],
   ];
 

@@ -1609,41 +1609,77 @@ function comebackRecordsData() {
   const best = {};
   let comebacks = 0;
   let big = 0;
+  let inPlayComebacks = 0;
+  let inPlayBig = 0;
   const consider = (key, value, payload) => {
     if (!best[key] || value > best[key].value) best[key] = { value, count: 1, ...payload };
     else if (value === best[key].value) best[key].count += 1;
   };
   for (const m of matches) {
     const p = periodSplits(m);
-    if (p.length < 2) continue;
-    const [h1, a1] = p[0];
-    const [h2, a2] = p[1];
-    const homeWin = m.homeScore > m.awayScore;
-    const awayWin = m.awayScore > m.homeScore;
-    let side = null, deficit = 0, second = 0;
-    if (homeWin && h1 < a1) { side = 'home'; deficit = a1 - h1; second = h2; }
-    else if (awayWin && a1 < h1) { side = 'away'; deficit = h1 - a1; second = a2; }
-    if (!side) continue;
-    comebacks += 1;
-    if (deficit >= 3) big += 1;
-    const total = m.homeScore + m.awayScore;
-    const payload = { m, side, deficit, total, second, h1, a1, h2, a2 };
-    consider('deficit', deficit, payload);
-    consider('total', total, payload);
-    consider('second', second, payload);
+    if (p.length >= 2) {
+      const [h1, a1] = p[0];
+      const [h2, a2] = p[1];
+      const homeWin = m.homeScore > m.awayScore;
+      const awayWin = m.awayScore > m.homeScore;
+      let side = null, deficit = 0, second = 0;
+      if (homeWin && h1 < a1) { side = 'home'; deficit = a1 - h1; second = h2; }
+      else if (awayWin && a1 < h1) { side = 'away'; deficit = h1 - a1; second = a2; }
+      if (side) {
+        comebacks += 1;
+        if (deficit >= 3) big += 1;
+        const total = m.homeScore + m.awayScore;
+        const payload = { m, side, deficit, total, second, h1, a1, h2, a2 };
+        consider('deficit', deficit, payload);
+        consider('total', total, payload);
+        consider('second', second, payload);
+      }
+    }
+
+    const goals = Array.isArray(m.goals) ? [...m.goals] : [];
+    if (!goals.length) continue;
+    goals.sort((a, b) => (minSec(a && a.minutes) ?? Infinity) - (minSec(b && b.minutes) ?? Infinity));
+    let h = 0, a = 0;
+    let homeDeficit = 0, awayDeficit = 0;
+    let homeMoment = null, awayMoment = null;
+    for (const g of goals) {
+      if (!g) continue;
+      const homeGoal = g.isHome === true || (g.isHome == null && g.team === m.home);
+      if (homeGoal) h += 1; else a += 1;
+      if (a - h > homeDeficit) {
+        homeDeficit = a - h;
+        homeMoment = { h, a, minute: g.minutes || null };
+      }
+      if (h - a > awayDeficit) {
+        awayDeficit = h - a;
+        awayMoment = { h, a, minute: g.minutes || null };
+      }
+    }
+    const homeWon = m.homeScore > m.awayScore;
+    const awayWon = m.awayScore > m.homeScore;
+    if (homeWon && homeDeficit > 0) {
+      inPlayComebacks += 1;
+      if (homeDeficit >= 3) inPlayBig += 1;
+      consider('inplayDeficit', homeDeficit, { m, side: 'home', deficit: homeDeficit, fromH: homeMoment.h, fromA: homeMoment.a, minute: homeMoment.minute });
+    } else if (awayWon && awayDeficit > 0) {
+      inPlayComebacks += 1;
+      if (awayDeficit >= 3) inPlayBig += 1;
+      consider('inplayDeficit', awayDeficit, { m, side: 'away', deficit: awayDeficit, fromH: awayMoment.h, fromA: awayMoment.a, minute: awayMoment.minute });
+    }
   }
-  return { count: matches.length, comebacks, big, best };
+  return { count: matches.length, comebacks, big, inPlayComebacks, inPlayBig, best };
 }
 
 function comebackRecordsHtml() {
   const data = comebackRecordsData();
-  if (!data.best.deficit) return '';
+  if (!data.best.deficit && !data.best.inplayDeficit) return '';
   const dayLabel = (day) => (day ? `${day.slice(8, 10)}.${day.slice(5, 7)}.${day.slice(0, 4)}` : '—');
   const divName = (m) => {
     const div = CONFIG.divisions.find((d) => d.key === m.division);
     return div ? div.name : (m.division || '—');
   };
   const path = (b) => `${b.h1}:${b.a1} → ${b.m.homeScore}:${b.m.awayScore}`;
+  const inplayPath = (b) => `${b.fromH}:${b.fromA}${b.minute ? ` (${b.minute})` : ''} → ${b.m.homeScore}:${b.m.awayScore}`;
   const meta = (b) => `${escapeHtml(b.m.home)} — ${escapeHtml(b.m.away)} · ${escapeHtml(dayLabel(b.m.day))} · ${escapeHtml(divName(b.m))}`;
   const card = (tone, title, best, value, fact) => best ? `
     <article class="feature-card tone-${tone} record-card">
@@ -1655,6 +1691,7 @@ function comebackRecordsHtml() {
   const b = data.best;
   const share = data.count ? Math.round((data.comebacks / data.count) * 1000) / 10 : 0;
   const cards = [
+    card('hot', 'Максимальный отыгрыш по ходу матча', b.inplayDeficit, `${b.inplayDeficit.value} ${plural(b.inplayDeficit.value, 'гол', 'гола', 'голов')}`, `Счёт в момент отставания: ${inplayPath(b.inplayDeficit)}`),
     card('first', 'Максимальный отыгрыш после 1-го тайма', b.deficit, `${b.deficit.value} ${plural(b.deficit.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.deficit)}`),
     card('hot', 'Самый результативный камбэк', b.total, `${b.total.value} ${plural(b.total.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.total)}`),
     card('accent', 'Больше всего голов за 2-й тайм в камбэке', b.second, `${b.second.value} ${plural(b.second.value, 'гол', 'гола', 'голов')}`, `1Т ${path(b.second)}`),
